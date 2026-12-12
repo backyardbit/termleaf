@@ -392,3 +392,15 @@ fn video_tabs_play_pause_seek_and_close_back_to_the_document() {
     assert_eq!(app.viewer.page_count(), 3);
     std::fs::remove_file(path).unwrap();
 }
+
+#[test]
+fn dark_mode_persists_when_opening_another_tab() {
+    let (mut app, inbox) = app();
+    app.handle(Event::Key(Key::Char('i')));
+    assert!(app.dark);
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/two-pages.pdf");
+    app.open(path, Mode::Open);
+    finish(&mut app, &inbox);
+    assert!(app.dark);
+    assert_eq!(app.viewer.page_count(), 2);
+}

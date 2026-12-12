@@ -2,6 +2,7 @@ mod app;
 mod browser;
 mod clipboard;
 mod controls;
+mod dark;
 mod editor;
 mod encoder;
 mod files;
@@ -35,7 +36,8 @@ use std::process::ExitCode;
 use crate::graphics::Choice;
 use crate::resume::{Reporter, Resume, Token};
 
-const USAGE: &str = "usage: termleaf [--no-pinch] [--no-follow] [--graphics <protocol>] <file>
+const USAGE: &str =
+    "usage: termleaf [--dark] [--no-pinch] [--no-follow] [--graphics <protocol>] <file>
        termleaf --follow <file.tex>:<line>[:<column>]
 
 Shows a document in the terminal and reloads it whenever the file changes.
@@ -54,6 +56,7 @@ keys:
   :<n>         go to page n
   + / -        zoom in / out (= also zooms in)
   s / a        fit width / fit page
+  i            toggle dark mode (also :dark and :light)
   /            search document text (Enter submits, Escape cancels/dismisses)
   n / N        next / previous match, wrapping at the ends
   t            table of contents (j/k move, Enter jumps, t/q/Escape close)
@@ -73,6 +76,7 @@ pinches on. It needs Input Monitoring for your terminal app on macOS, or
 membership of the `input` group on Linux; without it, pinch stays off.
 
 options:
+  --dark                  start in dark mode (i toggles it)
   --no-pinch              never read the trackpad from the OS
   --no-follow             start with follow off (F turns it on)
   --graphics <protocol>   auto (the default), or kitty, sixel or iterm2 to use
@@ -86,6 +90,7 @@ enum Invocation {
     Version,
     View {
         path: PathBuf,
+        dark: bool,
         pinch: bool,
         follow: bool,
         graphics: Choice,
@@ -95,6 +100,7 @@ enum Invocation {
 }
 
 fn parse(arguments: &[String]) -> Invocation {
+    let mut dark = false;
     let mut pinch = true;
     let mut follow = true;
     let mut graphics = Choice::Auto;
@@ -102,6 +108,7 @@ fn parse(arguments: &[String]) -> Invocation {
     let mut arguments = arguments.iter().map(String::as_str);
     while let Some(argument) = arguments.next() {
         match argument {
+            "--dark" => dark = true,
             "--no-pinch" => pinch = false,
             "--no-follow" => follow = false,
             "--graphics" => match arguments.next().and_then(Choice::parse) {
@@ -117,6 +124,7 @@ fn parse(arguments: &[String]) -> Invocation {
         ["-V" | "--version"] => Invocation::Version,
         [path] if !path.starts_with('-') => Invocation::View {
             path: PathBuf::from(path),
+            dark,
             pinch,
             follow,
             graphics,
@@ -132,6 +140,9 @@ fn resume_argv(
     options: &app::Options,
 ) -> Option<Vec<String>> {
     let mut argv = vec![program.to_str()?.to_owned()];
+    if options.dark {
+        argv.push("--dark".to_owned());
+    }
     if !options.pinch {
         argv.push("--no-pinch".to_owned());
     }
@@ -183,12 +194,14 @@ fn main() -> ExitCode {
         }
         Invocation::View {
             path,
+            dark,
             pinch,
             follow,
             graphics,
         } => (
             path,
             app::Options {
+                dark,
                 pinch,
                 follow,
                 graphics,
@@ -247,6 +260,7 @@ mod tests {
             run(&["thesis.pdf"]),
             Invocation::View {
                 path: PathBuf::from("thesis.pdf"),
+                dark: false,
                 pinch: true,
                 follow: true,
                 graphics: Choice::Auto,
@@ -255,9 +269,25 @@ mod tests {
     }
 
     #[test]
+    fn dark_flag_starts_in_dark_mode_on_either_side_of_the_file() {
+        let expected = Invocation::View {
+            path: PathBuf::from("thesis.pdf"),
+            dark: true,
+            pinch: true,
+            follow: true,
+            graphics: Choice::Auto,
+        };
+        assert_eq!(run(&["--dark", "thesis.pdf"]), expected);
+        assert_eq!(run(&["thesis.pdf", "--dark"]), expected);
+        assert!(USAGE.contains("--dark"));
+        assert!(USAGE.contains("toggle dark mode"));
+    }
+
+    #[test]
     fn no_pinch_turns_it_off_on_either_side_of_the_file() {
         let expected = Invocation::View {
             path: PathBuf::from("thesis.pdf"),
+            dark: false,
             pinch: false,
             follow: true,
             graphics: Choice::Auto,
@@ -270,6 +300,7 @@ mod tests {
     fn no_follow_starts_with_follow_off_on_either_side_of_the_file() {
         let expected = Invocation::View {
             path: PathBuf::from("thesis.pdf"),
+            dark: false,
             pinch: true,
             follow: false,
             graphics: Choice::Auto,
@@ -282,6 +313,7 @@ mod tests {
     fn graphics_forces_a_protocol_on_either_side_of_the_file() {
         let expected = Invocation::View {
             path: PathBuf::from("thesis.pdf"),
+            dark: false,
             pinch: false,
             follow: true,
             graphics: Choice::Force(Protocol::Kitty),
@@ -306,8 +338,9 @@ mod tests {
         );
     }
 
-    fn options(pinch: bool, follow: bool, graphics: Choice) -> app::Options {
+    fn options(dark: bool, pinch: bool, follow: bool, graphics: Choice) -> app::Options {
         app::Options {
+            dark,
             pinch,
             follow,
             graphics,
@@ -326,11 +359,11 @@ mod tests {
     #[test]
     fn resuming_reopens_the_same_file_by_its_absolute_path() {
         assert_eq!(
-            resume_of("out/thesis.pdf", &options(true, true, Choice::Auto)).unwrap(),
+            resume_of("out/thesis.pdf", &options(false, true, true, Choice::Auto)).unwrap(),
             ["/opt/bin/termleaf", "/home/me/thesis/out/thesis.pdf"]
         );
         assert_eq!(
-            resume_of("/tmp/notes.pdf", &options(true, true, Choice::Auto)).unwrap(),
+            resume_of("/tmp/notes.pdf", &options(false, true, true, Choice::Auto)).unwrap(),
             ["/opt/bin/termleaf", "/tmp/notes.pdf"]
         );
     }
@@ -339,13 +372,19 @@ mod tests {
     fn resuming_keeps_the_options_termleaf_was_started_with() {
         let resumed = resume_of(
             "thesis.pdf",
-            &options(false, false, Choice::Force(Protocol::Raster(Raster::Sixel))),
+            &options(
+                true,
+                false,
+                false,
+                Choice::Force(Protocol::Raster(Raster::Sixel)),
+            ),
         )
         .unwrap();
         assert_eq!(
             resumed,
             [
                 "/opt/bin/termleaf",
+                "--dark",
                 "--no-pinch",
                 "--no-follow",
                 "--graphics",
@@ -357,6 +396,7 @@ mod tests {
             parse(&resumed[1..]),
             Invocation::View {
                 path: PathBuf::from("/home/me/thesis/thesis.pdf"),
+                dark: true,
                 pinch: false,
                 follow: false,
                 graphics: Choice::Force(Protocol::Raster(Raster::Sixel)),

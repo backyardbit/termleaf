@@ -97,6 +97,7 @@ The active document reloads on changes. Switching back to a tab reads the file a
 | `:$` | last page |
 | `+` / `-` | zoom in / out (`=` also zooms in; takes a count) |
 | `s` / `a` | fit width / fit page |
+| `i`, `:dark`, `:light` | toggle dark mode on / off ([Dark mode](#dark-mode)) |
 | `e` | open the source line under the pointer in your editor ([SyncTeX](#synctex)) |
 | `/`, then Enter | search PDF text |
 | `n`, `N` | next / previous match, wrapping at the ends (counts work) |
@@ -120,6 +121,10 @@ In a Rex shell pane, termleaf draws each visible part of a PDF tile as a single 
 | click | follow a link (`\ref`, citations, table of contents), or open a web or mail link (`\url`, `\href`) in your browser |
 | double-click | switch between fit width and fit page |
 | `Alt` + click, `Ctrl` + click | open the source line under the click in your editor ([SyncTeX](#synctex)) |
+
+### Dark mode
+
+Press `i` to toggle dark mode on and off (or use `:dark` and `:light`), or start with `termleaf --dark thesis.pdf`. Dark mode flips page lightness while keeping hues (so links and coloured text stay readable) and leaves embedded photos and figures in their original colours. Full-page scanned paper and 1-bit scans are still inverted. Search highlights, visual selections, file reloads, and open tabs all follow dark mode across Kitty, Sixel and iTerm2 graphics.
 
 ### Table of contents
 

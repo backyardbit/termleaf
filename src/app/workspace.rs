@@ -191,6 +191,9 @@ impl App {
             send_to(Arc::clone(&self.encoders.jobs), wanted.clone()),
             move |key| wanted.contains(key),
         );
+        if self.dark {
+            renderer.set_dark(generation, generation, true);
+        }
         let events = self.encoders.events.clone();
         let target = path.clone();
         thread::spawn(move || {
@@ -288,6 +291,8 @@ impl App {
         self.generation = generation;
         self.requested_generation = generation;
         self.document_generation = generation;
+        self.renderer
+            .set_dark(self.document_generation, self.generation, self.dark);
         self.reload_at = pending.dirty.then(|| Instant::now() + RELOAD_SETTLE);
         self.reload_retries = 0;
         self.zooming_until = None;

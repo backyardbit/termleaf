@@ -194,7 +194,16 @@ enum Tint {
 }
 
 impl Tint {
-    fn apply(self, pixel: &mut image::Rgb<u8>) {
+    fn apply(self, dark: bool, pixel: &mut image::Rgb<u8>) {
+        if dark {
+            let (target, weight) = match self {
+                Self::Match => ([150, 120, 0], 128),
+                Self::CurrentMatch => ([210, 95, 0], 140),
+                Self::Selected => ([40, 100, 195], 128),
+            };
+            blend_toward(pixel, target, weight);
+            return;
+        }
         match self {
             Self::Match => pixel[2] /= 3,
             Self::CurrentMatch => {
@@ -209,8 +218,23 @@ impl Tint {
     }
 }
 
+fn blend_toward(pixel: &mut image::Rgb<u8>, target: [u8; 3], weight: u16) {
+    let keep = 255 - weight;
+    for (channel, goal) in pixel.0.iter_mut().zip(target) {
+        let mixed = (u16::from(*channel) * keep + u16::from(goal) * weight + 127) / 255;
+        *channel = u8::try_from(mixed).unwrap_or(goal);
+    }
+}
+
 impl Highlights {
-    pub fn tint(&self, page: usize, scale: Scale, region: PixelRegion, image: &mut RgbImage) {
+    pub fn tint(
+        &self,
+        page: usize,
+        scale: Scale,
+        region: PixelRegion,
+        dark: bool,
+        image: &mut RgbImage,
+    ) {
         let matches = self.hits.iter().enumerate().map(|(index, hit)| {
             let tint = if self.current == Some(index) {
                 Tint::CurrentMatch
@@ -222,13 +246,20 @@ impl Highlights {
         let selected = self.selection.iter().map(|hit| (hit, Tint::Selected));
         for (hit, tint) in matches.chain(selected).filter(|(hit, _)| hit.page == page) {
             for area in &hit.areas {
-                tint_area(*area, tint, scale, region, image);
+                tint_area(*area, tint, dark, scale, region, image);
             }
         }
     }
 }
 
-fn tint_area(area: PointRect, tint: Tint, scale: Scale, region: PixelRegion, image: &mut RgbImage) {
+fn tint_area(
+    area: PointRect,
+    tint: Tint,
+    dark: bool,
+    scale: Scale,
+    region: PixelRegion,
+    image: &mut RgbImage,
+) {
     let scale = scale.pixels_per_point();
     let x0 = nearest_whole((f64::from(area.x0) * scale).floor())
         .saturating_sub(region.x)
@@ -244,7 +275,7 @@ fn tint_area(area: PointRect, tint: Tint, scale: Scale, region: PixelRegion, ima
         .min(image.height());
     for y in y0..y1 {
         for x in x0..x1 {
-            tint.apply(image.get_pixel_mut(x, y));
+            tint.apply(dark, image.get_pixel_mut(x, y));
         }
     }
 }
@@ -376,6 +407,7 @@ mod tests {
                 width: 100,
                 height: 40,
             },
+            false,
             &mut image,
         );
         assert_eq!(image.get_pixel(0, 0).0, [255, 170, 85]);
@@ -400,11 +432,73 @@ mod tests {
                 width: 100,
                 height: 40,
             },
+            false,
             &mut image,
         );
         assert_eq!(image.get_pixel(0, 0).0, [153, 204, 255]);
         assert_eq!(image.get_pixel(1, 1).0, [0, 0, 0]);
         assert_eq!(image.get_pixel(90, 30).0, [255, 255, 255]);
+    }
+
+    #[test]
+    fn dark_mode_highlights_and_selections_stay_visible_on_dark_paper() {
+        let bg = image::Rgb([crate::dark::DARK_BACKGROUND; 3]);
+        let fg = image::Rgb([crate::dark::DARK_FOREGROUND; 3]);
+        let region = PixelRegion {
+            x: 100,
+            y: 100,
+            width: 100,
+            height: 40,
+        };
+
+        let search = Highlights {
+            hits: vec![hit(0)],
+            current: Some(0),
+            ..Highlights::default()
+        };
+        let mut image = RgbImage::from_pixel(100, 40, bg);
+        image.put_pixel(1, 1, fg);
+        search.tint(
+            0,
+            Scale::from_pixels_per_point(1.0),
+            region,
+            true,
+            &mut image,
+        );
+        let tinted_bg = image.get_pixel(0, 0).0;
+        let tinted_fg = image.get_pixel(1, 1).0;
+        assert!(
+            tinted_bg[0] > 90 && tinted_bg[0] > tinted_bg[2] + 50,
+            "{tinted_bg:?}"
+        );
+        assert!(
+            tinted_fg[0] > tinted_bg[0] + 60,
+            "{tinted_fg:?} vs {tinted_bg:?}"
+        );
+
+        let selection = Highlights {
+            selection: vec![hit(0)],
+            ..Highlights::default()
+        };
+        let mut image = RgbImage::from_pixel(100, 40, bg);
+        image.put_pixel(1, 1, fg);
+        selection.tint(
+            0,
+            Scale::from_pixels_per_point(1.0),
+            region,
+            true,
+            &mut image,
+        );
+        let selected_bg = image.get_pixel(0, 0).0;
+        let selected_fg = image.get_pixel(1, 1).0;
+        assert!(
+            selected_bg[2] > 80 && selected_bg[2] > selected_bg[0] + 40,
+            "{selected_bg:?}"
+        );
+        assert!(
+            selected_fg[2] > selected_bg[2] + 60,
+            "{selected_fg:?} vs {selected_bg:?}"
+        );
     }
 
     #[test]
@@ -425,6 +519,7 @@ mod tests {
                 width: 20,
                 height: 20,
             },
+            false,
             &mut image,
         );
         assert_eq!(image, before);
