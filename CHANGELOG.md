@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+## v0.6.0
+
+- Browse documents in a graphical Kitty interface that uses the terminal palette. Open files in tabs, close them with × or `W`, and preview a file with Space.
+- Navigate PDFs with a clickable toolbar, scrollbar and page thumbnails. Opening the sidebar keeps the page visible while previews load. The follow indicator appears when a source location maps to the PDF.
+- Read images, Markdown, UTF-8 source files, EPUB, CBZ and XPS alongside PDFs.
+- Play silent local video previews using FFmpeg and Kitty graphics. Pause, resume, rewind or seek with the timeline.
+- Reduce the data sent while scrolling by letting adjacent Kitty placeholder cells share row and column information.
+
 - Come back after a terminal restart or reboot in terminals that support the Program Resume Protocol (OSC 7577), such as Rex. termleaf reports the command that reopens the same PDF with the same options, and withdraws it when you quit with `q`, `:q` or Ctrl-C.
 
 ## v0.5.0
