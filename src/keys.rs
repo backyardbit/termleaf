@@ -81,6 +81,8 @@ pub enum Command {
     Inverse(Option<ScreenCell>),
     ToggleFollow,
     SetFollow(bool),
+    ToggleDark,
+    SetDark(bool),
     SearchSubmit,
     SearchNext(usize),
     SearchPrevious(usize),
@@ -280,6 +282,7 @@ impl KeyParser {
                     'a' => Some(Command::FitPage),
                     'e' => Some(Command::Inverse(None)),
                     'F' => Some(Command::ToggleFollow),
+                    'i' => Some(Command::ToggleDark),
                     'v' => Some(visual(VisualCommand::Start(Granularity::Character))),
                     'V' => Some(visual(VisualCommand::Start(Granularity::Line))),
                     'q' => Some(Command::Quit),
@@ -444,6 +447,8 @@ fn parse_command_line(line: &str) -> Option<Command> {
         "$" => Some(Command::Last),
         "follow" => Some(Command::SetFollow(true)),
         "nofollow" => Some(Command::SetFollow(false)),
+        "dark" => Some(Command::SetDark(true)),
+        "light" => Some(Command::SetDark(false)),
         number => number.parse().ok().map(Command::GoTo),
     }
 }
@@ -1025,5 +1030,23 @@ mod tests {
             KeyEventKind::Release,
         );
         assert_eq!(decode(release), None);
+    }
+
+    #[test]
+    fn i_and_dark_or_light_commands_control_dark_mode() {
+        let mut parser = KeyParser::default();
+        assert_eq!(parser.feed(Key::Char('i')), Some(Command::ToggleDark));
+        for (line, expected) in [
+            (":dark", Command::SetDark(true)),
+            (":light", Command::SetDark(false)),
+        ] {
+            for character in line.chars() {
+                assert_eq!(parser.feed(Key::Char(character)), None);
+            }
+            assert_eq!(parser.feed(Key::Enter), Some(expected));
+        }
+        parser.feed(Key::Char('/'));
+        assert_eq!(parser.feed(Key::Char('i')), None);
+        assert_eq!(parser.search_line(), Some("i"));
     }
 }

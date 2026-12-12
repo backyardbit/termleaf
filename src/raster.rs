@@ -111,6 +111,9 @@ fn show(
             |_| true,
         )
     };
+    if options.dark {
+        renderer.set_dark(0, 0, true);
+    }
     renderer.load(0);
     let (pages, outline) = match inbox.recv().context("the render thread stopped")? {
         Event::Renderer(Response::Loaded { pages, outline, .. }) => (pages, outline),
@@ -187,6 +190,7 @@ fn show(
         partial_repaint_interval: partial_repaint_interval(raster),
         frame_interval: frame_interval(raster),
         focus,
+        dark: options.dark,
     });
     app.event_loop(terminal, &inbox)
 }

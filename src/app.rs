@@ -69,6 +69,7 @@ const SLOW_PIPE_MEMORY: Duration = Duration::from_secs(1);
 
 #[derive(Clone, Copy)]
 pub struct Options {
+    pub dark: bool,
     pub pinch: bool,
     pub follow: bool,
     pub graphics: Choice,
@@ -111,6 +112,9 @@ pub fn run(path: PathBuf, options: Options, mut opened: impl FnMut(&Path)) -> Re
             },
         )
     };
+    if options.dark {
+        renderer.set_dark(0, 0, true);
+    }
     renderer.load(0);
     let (pages, outline, video) = match inbox.recv().context("the render thread stopped")? {
         Event::Renderer(Response::Loaded {
@@ -219,6 +223,7 @@ pub fn run(path: PathBuf, options: Options, mut opened: impl FnMut(&Path)) -> Re
             .then(|| Instant::now() + CELL_WAIT),
         search: Search::default(),
         visual: Visual::default(),
+        dark: options.dark,
         clipboard: Box::new(SystemClipboard::detect()),
         document_generation: 0,
         serial: 0,
@@ -451,6 +456,7 @@ struct App {
     cell_due: Option<Instant>,
     search: Search,
     visual: Visual,
+    dark: bool,
     clipboard: Box<dyn Clipboard>,
     document_generation: Generation,
     serial: Generation,
@@ -706,6 +712,14 @@ impl App {
                 self.follow.set(on, &mut self.viewer, &mut self.inverse);
                 return Flow::Continue;
             }
+            Command::ToggleDark => {
+                self.set_dark(!self.dark);
+                return Flow::Continue;
+            }
+            Command::SetDark(on) => {
+                self.set_dark(on);
+                return Flow::Continue;
+            }
             _ => {}
         }
         let scale = self.viewer.view().layout.scale();
@@ -864,6 +878,21 @@ impl App {
         self.generation = self.next_generation();
         self.renderer
             .highlight(self.document_generation, self.generation, self.highlights());
+        let shown = self.shown.as_ref().map(|shown| shown.generation);
+        self.forget_tiles(|tile| Some(tile.key.generation) != shown);
+        self.shelf.forget(|_| true);
+        self.in_flight.clear();
+        self.requested_view = None;
+    }
+
+    fn set_dark(&mut self, dark: bool) {
+        if self.dark == dark {
+            return;
+        }
+        self.dark = dark;
+        self.generation = self.next_generation();
+        self.renderer
+            .set_dark(self.document_generation, self.generation, self.dark);
         let shown = self.shown.as_ref().map(|shown| shown.generation);
         self.forget_tiles(|tile| Some(tile.key.generation) != shown);
         self.shelf.forget(|_| true);
@@ -1635,6 +1664,7 @@ mod tests {
             cell_due: None,
             search: Search::default(),
             visual: Visual::default(),
+            dark: false,
             clipboard: Box::new(SystemClipboard::detect()),
             document_generation: 0,
             serial: 0,
@@ -3149,5 +3179,45 @@ mod tests {
     #[test]
     fn tiles_stay_raw_when_the_terminal_did_not_confirm_compression() {
         assert_eq!(compression_if(&[Capability::Kitty]), Payload::Raw);
+    }
+
+    #[test]
+    fn i_toggles_dark_mode_and_replaces_tiles_without_dropping_the_shown_view() {
+        let (mut app, inbox) = headless_app(Pane {
+            columns: 80,
+            rows: 24,
+        });
+        settle(&mut app, &inbox);
+        let light_generation = app.generation;
+        assert_eq!(
+            app.shown.as_ref().map(|shown| shown.generation),
+            Some(light_generation)
+        );
+
+        app.handle(Event::Key(Key::Char('i')));
+        assert!(app.dark);
+        assert_ne!(app.generation, light_generation);
+        assert_eq!(
+            app.shown.as_ref().map(|shown| shown.generation),
+            Some(light_generation)
+        );
+
+        let dark_generation = app.generation;
+        let deadline = Instant::now() + Duration::from_secs(20);
+        loop {
+            app.request_tiles_at(Instant::now() + RESIZE_SETTLE);
+            if app.shown.as_ref().map(|shown| shown.generation) == Some(dark_generation) {
+                break;
+            }
+            let event = inbox
+                .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+                .expect("dark tiles never replaced the shown view");
+            app.handle(event);
+        }
+        assert!(
+            app.tiles
+                .iter()
+                .all(|tile| tile.key.generation == dark_generation)
+        );
     }
 }

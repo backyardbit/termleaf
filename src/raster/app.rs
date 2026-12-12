@@ -89,6 +89,7 @@ pub struct App {
     requery: Option<(Duration, Instant)>,
     search: Search,
     visual: Visual,
+    dark: bool,
     clipboard: Box<dyn Clipboard>,
     document_generation: Generation,
     serial: Generation,
@@ -136,6 +137,7 @@ pub struct Parts {
     pub partial_repaint_interval: Duration,
     pub frame_interval: Duration,
     pub focus: PaneFocus,
+    pub dark: bool,
 }
 
 impl App {
@@ -155,6 +157,7 @@ impl App {
             requery: parts.requery_every.map(|every| (every, Instant::now())),
             search: Search::default(),
             visual: Visual::default(),
+            dark: parts.dark,
             clipboard: Box::new(SystemClipboard::detect()),
             document_generation: 0,
             serial: 0,
@@ -370,6 +373,14 @@ impl App {
             }
             Command::SetFollow(on) => {
                 self.follow.set(on, &mut self.viewer, &mut self.inverse);
+                return Flow::Continue;
+            }
+            Command::ToggleDark => {
+                self.set_dark(!self.dark);
+                return Flow::Continue;
+            }
+            Command::SetDark(on) => {
+                self.set_dark(on);
                 return Flow::Continue;
             }
             _ => {}
@@ -592,6 +603,21 @@ impl App {
         self.generation = self.next_generation();
         self.renderer
             .highlight(self.document_generation, self.generation, self.highlights());
+        self.tiles.forget(|_| true);
+        self.in_flight.clear();
+        self.submitted = None;
+        self.first_valid_job = self.next_job;
+        self.outgoing.clear();
+    }
+
+    fn set_dark(&mut self, dark: bool) {
+        if self.dark == dark {
+            return;
+        }
+        self.dark = dark;
+        self.generation = self.next_generation();
+        self.renderer
+            .set_dark(self.document_generation, self.generation, self.dark);
         self.tiles.forget(|_| true);
         self.in_flight.clear();
         self.submitted = None;
@@ -870,6 +896,7 @@ mod tests {
             partial_repaint_interval,
             frame_interval,
             focus: PaneFocus::default(),
+            dark: false,
         });
         (app, inbox)
     }
@@ -1728,5 +1755,42 @@ mod tests {
         scroll_one_row(&mut app);
         app.prepare_frame(start);
         assert_eq!(app.next_job, painted + 1);
+    }
+
+    #[test]
+    fn i_and_dark_commands_switch_raster_tiles_between_light_and_dark() {
+        let (mut app, inbox) = headless_app(fixture("three-pages.pdf"), PANE);
+        settle(&mut app, &inbox);
+        let light_tile = app.tiles.visible(&wanted(&app))[0].image.clone();
+        assert_eq!(light_tile.get_pixel(5, 5).0, [255, 255, 255]);
+
+        let before = app.generation;
+        app.handle(Event::Key(Key::Char('i')));
+        assert!(app.dark);
+        assert_ne!(app.generation, before);
+        assert!(app.on_screen.is_some());
+
+        settle(&mut app, &inbox);
+        let dark_tile = app.tiles.visible(&wanted(&app))[0].image.clone();
+        assert_eq!(
+            dark_tile.get_pixel(5, 5).0,
+            [crate::dark::DARK_BACKGROUND; 3]
+        );
+
+        let dark_generation = app.generation;
+        for key in ":dark".chars() {
+            app.handle(Event::Key(Key::Char(key)));
+        }
+        app.handle(Event::Key(Key::Enter));
+        assert_eq!(app.generation, dark_generation);
+
+        for key in ":light".chars() {
+            app.handle(Event::Key(Key::Char(key)));
+        }
+        app.handle(Event::Key(Key::Enter));
+        assert!(!app.dark);
+        settle(&mut app, &inbox);
+        let light_again = app.tiles.visible(&wanted(&app))[0].image.clone();
+        assert_eq!(light_again.get_pixel(5, 5).0, [255, 255, 255]);
     }
 }

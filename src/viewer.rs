@@ -120,6 +120,8 @@ impl Viewer {
             | Command::Inverse(_)
             | Command::ToggleFollow
             | Command::SetFollow(_)
+            | Command::ToggleDark
+            | Command::SetDark(_)
             | Command::Visual(_)
             | Command::Quit => {}
         }

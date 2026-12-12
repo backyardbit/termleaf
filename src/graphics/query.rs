@@ -172,6 +172,30 @@ mod tests {
     }
 
     #[test]
+    fn theme_replies_do_not_interfere_with_sixel_or_cell_size_detection() {
+        for reply in [
+            b"\x1b]10;rgb:ffff/ffff/ffff\x07\x1b]11;rgb:2424/2424/2424\x07\x1b]4;4;rgb:0000/0000/eeee\x07\x1b[?62;4;22;28c\x1b[6;18;9t\x1b[0nj".as_slice(),
+            b"\x1b]10;rgb:ffff/ffff/ffff\x1b\\\x1b]11;rgb:2424/2424/2424\x1b\\\x1b]4;4;rgb:0000/0000/eeee\x1b\\\x1b[?62;4;22;28c\x1b[6;18;9t\x1b[0nj".as_slice(),
+        ] {
+            let (mut terminal, mut input) = UnixStream::pair().unwrap();
+            terminal.write_all(reply).unwrap();
+            let (replies, colors) = read(
+                input.as_fd(),
+                &mut Vec::new(),
+                false,
+                QueryStdioOptions::default(),
+            )
+            .unwrap();
+            assert!(replies.contains(&Response::Sixel));
+            assert!(replies.contains(&Response::CellSize(Some((9, 18)))));
+            assert_eq!(colors.background, Some([36, 36, 36]));
+            let mut key = [0];
+            input.read_exact(&mut key).unwrap();
+            assert_eq!(&key, b"j");
+        }
+    }
+
+    #[test]
     fn an_unanswered_query_leaves_the_next_key_for_the_input_loop() {
         let (mut terminal, mut input) = UnixStream::pair().unwrap();
         let (replies, _) = read(

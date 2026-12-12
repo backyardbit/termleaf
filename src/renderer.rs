@@ -37,6 +37,11 @@ enum Request {
         generation: Generation,
         highlights: Highlights,
     },
+    Dark {
+        document: Generation,
+        generation: Generation,
+        dark: bool,
+    },
 }
 
 pub enum Response {
@@ -92,6 +97,14 @@ impl Renderer {
             document,
             generation,
             highlights,
+        });
+    }
+
+    pub fn set_dark(&self, document: Generation, generation: Generation, dark: bool) {
+        self.send(Request::Dark {
+            document,
+            generation,
+            dark,
         });
     }
 
@@ -183,6 +196,7 @@ fn serve(
     let mut pending: Vec<Request> = Vec::new();
     let mut searching: Option<Scan> = None;
     let mut reading: Option<Reading> = None;
+    let mut dark = false;
     loop {
         pending.extend(inbox.try_iter().flatten());
         if pending.is_empty() && reading.is_some() {
@@ -229,6 +243,18 @@ fn serve(
                     current.highlights = highlights;
                 }
             }
+            Request::Dark {
+                document,
+                generation,
+                dark: enabled,
+            } => {
+                dark = enabled;
+                if let Some(current) = &mut loaded
+                    && current.generation == document
+                {
+                    current.rendered_generation = generation;
+                }
+            }
             Request::Preview(key) | Request::Render(key) => {
                 let Some(current) = &mut loaded else {
                     continue;
@@ -238,8 +264,10 @@ fn serve(
                 }
                 let (scale, region) =
                     (key.density.scale(key.scale), key.density.region(key.region));
-                if let Ok(mut image) = current.pdf.render(key.page, scale, region) {
-                    current.highlights.tint(key.page, scale, region, &mut image);
+                if let Ok(mut image) = current.pdf.render(key.page, scale, region, dark) {
+                    current
+                        .highlights
+                        .tint(key.page, scale, region, dark, &mut image);
                     deliver(key, image);
                 }
                 pending.extend(inbox.try_iter().flatten());
@@ -486,6 +514,76 @@ mod tests {
                 .pixels()
                 .any(|pixel| pixel[0] > 200 && pixel[1] > 120 && pixel[2] < 100)
         );
+        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn dark_mode_toggles_without_reloading_and_survives_reloads() {
+        let path = scratch_copy_of_fixture();
+        let (send, responses) = mpsc::channel();
+        let (tiles, rendered) = mpsc::channel();
+        let renderer = Renderer::spawn(
+            path.clone(),
+            move |response| {
+                send.send(response).unwrap();
+            },
+            move |key, image| {
+                tiles.send((key, image)).unwrap();
+            },
+            |_| true,
+        );
+        renderer.load(0);
+        next_response(&responses);
+        let region = PixelRegion {
+            x: 0,
+            y: 0,
+            width: 20,
+            height: 20,
+        };
+        let key = |generation| RenderKey {
+            generation,
+            page: 0,
+            scale: Scale::from_pixels_per_point(1.0),
+            region,
+            density: Density::Full,
+        };
+
+        renderer.set_dark(0, 1, true);
+        renderer.render(key(1));
+        let (returned, dark_tile) = rendered
+            .recv_timeout(std::time::Duration::from_secs(2))
+            .expect("dark tile never rendered");
+        assert_eq!(returned, key(1));
+        assert_eq!(
+            dark_tile.get_pixel(5, 5).0,
+            [crate::dark::DARK_BACKGROUND; 3]
+        );
+
+        std::fs::copy(
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/two-pages.pdf"),
+            &path,
+        )
+        .unwrap();
+        renderer.load(2);
+        assert!(matches!(
+            next_response(&responses),
+            Response::Loaded { generation: 2, .. }
+        ));
+        renderer.render(key(2));
+        let (_, reloaded_tile) = rendered
+            .recv_timeout(std::time::Duration::from_secs(2))
+            .expect("reloaded dark tile never rendered");
+        assert_eq!(
+            reloaded_tile.get_pixel(5, 5).0,
+            [crate::dark::DARK_BACKGROUND; 3]
+        );
+
+        renderer.set_dark(2, 3, false);
+        renderer.render(key(3));
+        let (_, light_tile) = rendered
+            .recv_timeout(std::time::Duration::from_secs(2))
+            .expect("light tile never rendered");
+        assert_eq!(light_tile.get_pixel(5, 5).0, [255, 255, 255]);
         std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
     }
 
