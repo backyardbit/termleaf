@@ -323,6 +323,17 @@ impl App {
         }
     }
 
+    fn toggle_thumbnails(&mut self) {
+        let ws = &mut self.workspace;
+        ws.thumbnails = ws.hidden || !ws.thumbnails;
+        ws.hidden = false;
+        ws.first = None;
+        if !ws.area.is_empty() {
+            self.viewer
+                .resized(self.viewer.view().layout.cell(), pane_of(ws.pages()));
+        }
+    }
+
     pub(super) fn workspace_key(&mut self, key: Key) -> bool {
         let ws = &mut self.workspace;
         ws.notice = None;
@@ -350,11 +361,7 @@ impl App {
             }
             Key::Enter if ws.back.is_some() => ws.back = None,
             Key::Char('o') => ws.picker(),
-            Key::Char('b') => {
-                ws.thumbnails = ws.hidden || !ws.thumbnails;
-                ws.hidden = false;
-                ws.first = None;
-            }
+            Key::Char('b') => self.toggle_thumbnails(),
             Key::Char('W') if ws.tabs.len() > 1 => {
                 let active = ws.active;
                 self.close_tab(active);
@@ -376,10 +383,7 @@ impl App {
                 self.apply(command);
             }
             controls::Action::Hide => self.workspace.hidden = true,
-            controls::Action::Thumbnails => {
-                self.workspace.thumbnails = !self.workspace.thumbnails;
-                self.workspace.first = None;
-            }
+            controls::Action::Thumbnails => self.toggle_thumbnails(),
             controls::Action::Files => self.workspace.picker(),
             controls::Action::Search if self.keys.browsing() => {
                 self.keys.feed(Key::Char('/'));

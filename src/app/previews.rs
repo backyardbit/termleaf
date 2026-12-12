@@ -110,6 +110,7 @@ impl App {
                     .find(|p| (p.slot.y..p.slot.bottom()).contains(&at.row))
                 {
                     self.apply(Command::GoTo(preview.key.page + 1));
+                    self.workspace.first = Some(first.key.page);
                 }
             }
             _ => {}

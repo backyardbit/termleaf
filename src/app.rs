@@ -1103,15 +1103,6 @@ impl App {
                 view: view.clone(),
             });
         }
-        if !wanted.iter().all(|key| self.placed(*key).is_some()) || !self.may_transmit(now) {
-            return;
-        }
-        let scale = view.layout.scale();
-        let generation = self.generation;
-        self.shown = Some(Shown { generation, view });
-        self.forget_tiles(|tile| {
-            tile.key.generation != generation || (tile.key.scale != scale && !tile.thumbnail)
-        });
         for key in previews {
             if self.cached(key).is_none() && !self.in_flight.contains(&key) {
                 if let Some(tile) = self.shelf.take(key) {
@@ -1122,6 +1113,15 @@ impl App {
                 }
             }
         }
+        if !wanted.iter().all(|key| self.placed(*key).is_some()) || !self.may_transmit(now) {
+            return;
+        }
+        let scale = view.layout.scale();
+        let generation = self.generation;
+        self.shown = Some(Shown { generation, view });
+        self.forget_tiles(|tile| {
+            tile.key.generation != generation || (tile.key.scale != scale && !tile.thumbnail)
+        });
     }
 
     fn pane_step(view: &View, down: bool) -> View {
