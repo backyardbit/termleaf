@@ -11,6 +11,7 @@ termleaf draws pages as real images, so it needs a terminal that can show them. 
 | Terminal | Protocol | Scrolling |
 | --- | --- | --- |
 | [Kitty](https://sw.kovidgoyal.net/kitty/) | Kitty graphics | smooth |
+| [Rex](https://www.superlogical.com/rex) | Kitty graphics with direct tile placement | smooth |
 | [Ghostty](https://ghostty.org/) | Kitty graphics | smooth |
 | [herdr](https://github.com/herdrdev/herdr) inside Kitty or Ghostty (`terminal.kitty_graphics` is on by default) | Kitty graphics | smooth |
 | [foot](https://codeberg.org/dnkl/foot), `xterm -ti vt340`, mlterm, Windows Terminal (from WSL or SSH) | Sixel | repaints the page area |
@@ -108,6 +109,8 @@ The active document reloads on changes. Switching back to a tab reads the file a
 
 Pages scroll continuously and open at fit width.
 
+In a Rex shell pane, termleaf draws each visible part of a PDF tile as a single image. Scrolling crops and moves cached images. Zooming scales them immediately, then draws the page at full resolution once the gesture settles. Wheel input still moves in terminal rows.
+
 | Mouse | Action |
 | --- | --- |
 | wheel | scroll |
@@ -154,7 +157,7 @@ termleaf copies through the terminal with OSC 52, which works over SSH and in mo
 Terminals never pass trackpad pinches to the programs running inside them, so termleaf reads pinches from the operating system itself. It zooms at the pointer while its pane has focus. It needs a broad permission, and until that is granted pinch simply does nothing:
 
 - **macOS:** your terminal app (Ghostty, kitty, …) needs **Input Monitoring** in System Settings → Privacy & Security. macOS asks the first time termleaf starts. Restart the terminal after allowing it. The permission belongs to the terminal app, so every program you run in it could then watch keyboard and mouse input.
-- **macOS, terminals that zoom on a pinch (Tern):** give the terminal app **Accessibility** as well. termleaf then keeps the pinches it zooms on away from the terminal, so the terminal's own text doesn't zoom too. Pinches while another pane or app has focus still reach it. Without Accessibility, termleaf only listens and both zoom.
+- **macOS, terminals that zoom on a pinch:** give the terminal app **Accessibility** as well. termleaf then keeps the pinches it zooms on away from the terminal, so the terminal's own text doesn't zoom too. Pinches while another pane or app has focus still reach it. Without Accessibility, termleaf only listens and both zoom.
 - **Linux:** your user must be in the `input` group (`sudo usermod -aG input $USER`, then log in again). termleaf only opens devices that report themselves as touchpads, but the group gives read access to every input device.
 
 Run `termleaf --no-pinch` to keep termleaf away from OS input entirely. Ctrl+wheel and `+`/`-` zoom without any permission.

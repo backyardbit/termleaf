@@ -227,6 +227,15 @@ impl Layout {
         }
     }
 
+    pub fn contains_tile(&self, page: usize, region: PixelRegion) -> bool {
+        page < self.page_count()
+            && self.tile_region(Tile {
+                page,
+                column: region.x / self.cell.width / TILE_COLUMNS,
+                row: region.y / self.cell.height / self.tile_rows,
+            }) == region
+    }
+
     pub fn tile_region(&self, tile: Tile) -> PixelRegion {
         let page = self.page_pixels(tile.page);
         let tile_width = TILE_COLUMNS * self.cell.width;
@@ -363,18 +372,21 @@ impl View {
         let cell = self.layout.cell();
         let from = tile.scale.pixels_per_point();
         let factor = self.layout.scale().pixels_per_point() / from;
-        let columns =
-            cells(nearest_whole(f64::from(tile.region.width.div_ceil(cell.width)) * factor).max(1));
-        let rows = cells(
-            nearest_whole(f64::from(tile.region.height.div_ceil(cell.height)) * factor).max(1),
-        );
-        let position = Position {
-            page: tile.page,
-            x: f64::from(tile.region.x) / from,
-            y: f64::from(tile.region.y) / from,
+        let span = |start: u32, length: u32, cell: u32| {
+            let edge = |pixel| nearest_whole(f64::from(pixel) * factor / f64::from(cell));
+            let first = edge(start);
+            let end = edge(start.saturating_add(length.div_ceil(cell).saturating_mul(cell)));
+            (i64::from(first), cells(end - first))
         };
-        let (x, y) = self.screen_of(self.layout.point_of(position));
-        let (left, top) = (nearest_signed(x), nearest_signed(y));
+        let (column, columns) = span(tile.region.x, tile.region.width, cell.width);
+        let (row, rows) = span(tile.region.y, tile.region.height, cell.height);
+        let origin = self.layout.point_of(Position {
+            page: tile.page,
+            x: 0.0,
+            y: 0.0,
+        });
+        let (x, y) = self.screen_of(origin);
+        let (left, top) = (nearest_signed(x) + column, nearest_signed(y) + row);
         let columns_shown = clip(left, columns, self.pane.columns)?;
         let rows_shown = clip(top, rows, self.pane.rows)?;
         Some(Stretched {
@@ -733,6 +745,28 @@ mod tests {
             assert_eq!(stretched.first_row, placed.first_row);
             assert_eq!(stretched.first_column, placed.first_column);
         }
+    }
+
+    #[test]
+    fn fractional_zoom_keeps_adjacent_tile_rows_touching_when_scrolled() {
+        let sizes = vec![page(100.0, 4000.0)];
+        let small = view(at_one_to_one(sizes.clone()), 10, 150, 0, 0);
+        let large = view(
+            Layout::new(sizes, Scale::from_pixels_per_point(1.11), CELL),
+            12,
+            30,
+            95,
+            0,
+        );
+        let area = |row| {
+            let tile = Tile {
+                page: 0,
+                column: 0,
+                row,
+            };
+            large.stretch(rendered_at(&small, tile)).unwrap().area
+        };
+        assert_eq!(area(1).bottom(), area(2).top());
     }
 
     #[test]

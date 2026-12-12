@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+## v0.6.1
+
+- Reduce horizontal seams in Rex by drawing each visible PDF tile as one image. Scrolling uses full-resolution tiles, and zooming updates immediately from cached images.
+- Keep adjacent tiles aligned at fractional zoom levels and clear old placements when the pane changes size.
+
 ## v0.6.0
 
 - Browse documents in a graphical Kitty interface that uses the terminal palette. Open files in tabs, close them with × or `W`, and preview a file with Space.

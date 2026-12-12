@@ -2,7 +2,7 @@ mod points;
 mod query;
 pub use query::Colors;
 
-pub use points::PixelsPerPoint;
+pub use points::{PixelsPerPoint, is_rex};
 
 use std::fmt;
 use std::os::fd::AsFd;
