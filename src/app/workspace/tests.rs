@@ -318,3 +318,32 @@ fn the_cross_highlights_separately_from_the_tab_title() {
     };
     assert_ne!(hover(5), hover(38));
 }
+
+#[test]
+fn opening_the_sidebar_requests_previews_immediately_while_pages_reflow() {
+    let (mut app, _inbox) = app();
+    app.workspace.resize(Rect::new(0, 0, 82, 26));
+    let now = Instant::now();
+    let cell = app.viewer.view().layout.cell();
+    assert_eq!(app.viewer.view().pane, pane_of(app.workspace.pages()));
+    app.handle(Event::Key(Key::Char('b')));
+    app.fit_to_at(cell, pane_of(app.workspace.pages()), now);
+    app.prepare_frame(now);
+    assert!(app.may_transmit(now));
+    assert!(app.in_flight.contains(&app.previews()[0].key));
+}
+
+#[test]
+fn clicking_a_thumbnail_keeps_the_sidebar_stationary() {
+    let (mut app, _inbox) = app();
+    app.workspace.resize(Rect::new(0, 0, 82, 18));
+    app.handle(Event::Key(Key::Char('b')));
+    app.workspace.first = Some(1);
+    let second = app.previews()[0].area;
+    app.preview_input(MouseInput::Press(ScreenCell {
+        column: second.x,
+        row: second.y,
+    }));
+    assert_eq!(app.viewer.page(), 1);
+    assert_eq!(app.previews()[0].key.page, 1);
+}
