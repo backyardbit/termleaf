@@ -207,6 +207,8 @@ pub fn run(path: PathBuf, options: Options, mut opened: impl FnMut(&Path)) -> Re
         }),
         viewer: Viewer::new(pages, cell, pane),
         outline: OutlinePanel::new(outline),
+        surface: kitty::surface::Surface::default(),
+        native_tiles: graphics::is_rex(std::env::var("TERM_PROGRAM").ok().as_deref()),
         cells: CellWatch::new(
             crossterm::terminal::window_size()
                 .ok()
@@ -443,6 +445,8 @@ struct App {
     file_name: String,
     viewer: Viewer,
     outline: OutlinePanel,
+    native_tiles: bool,
+    surface: kitty::surface::Surface,
     cells: CellWatch,
     cell_due: Option<Instant>,
     search: Search,
@@ -718,6 +722,7 @@ impl App {
 
     fn prepare_frame(&mut self, now: Instant) {
         if let Some(player) = &mut self.workspace.player {
+            self.surface.present(Vec::new(), &mut self.outgoing);
             if !self.ui.busy()
                 && self.ui.finished.is_empty()
                 && self.workspace.files.is_none()
@@ -728,7 +733,58 @@ impl App {
             return;
         }
         self.request_tiles_at(now);
-        self.stretch_shown_tiles();
+        if self.direct_pages() {
+            self.stretched.clear();
+            self.present_pages();
+        } else {
+            self.surface.present(Vec::new(), &mut self.outgoing);
+            self.stretch_shown_tiles();
+        }
+    }
+
+    fn direct_pages(&self) -> bool {
+        self.native_tiles && self.workspace.files.is_none()
+    }
+
+    fn projected_tiles(&self) -> impl Iterator<Item = (ImageId, RenderedTile, Stretched)> {
+        self.shown.iter().flat_map(|shown| {
+            let target = self.viewer.view();
+            let layout = &shown.view.layout;
+            let from = layout.scale();
+            let view = if from == target.layout.scale() {
+                &shown.view
+            } else {
+                target
+            };
+            self.tiles.iter().filter_map(move |tile| {
+                let key = tile.key;
+                if tile.thumbnail
+                    || key.generation != shown.generation
+                    || key.scale != from
+                    || !layout.contains_tile(key.page, key.region)
+                {
+                    return None;
+                }
+                let rendered = RenderedTile {
+                    page: key.page,
+                    scale: from,
+                    region: key.region,
+                };
+                Some((tile.id, rendered, view.stretch(rendered)?))
+            })
+        })
+    }
+
+    fn present_pages(&mut self) {
+        let mut next = Vec::new();
+        if let Some(shown) = self.shown.as_ref().filter(|_| !self.outline.shown()) {
+            let pane = self.workspace.pages();
+            let cell = shown.view.layout.cell();
+            next.extend(self.projected_tiles().filter_map(|(id, rendered, placed)| {
+                kitty::surface::Slice::new(id, rendered.region, cell, placed, pane)
+            }));
+        }
+        self.surface.present(next, &mut self.outgoing);
     }
 
     fn zooming(&mut self, now: Instant) -> bool {
@@ -748,20 +804,9 @@ impl App {
         if from == target.layout.scale() {
             return;
         }
-        let stretched: Vec<(ImageId, Stretched)> = self
-            .tiles
-            .iter()
-            .filter(|tile| {
-                !tile.thumbnail && tile.key.scale == from && tile.key.generation == shown.generation
-            })
-            .filter_map(|tile| {
-                let rendered = RenderedTile {
-                    page: tile.key.page,
-                    scale: from,
-                    region: tile.key.region,
-                };
-                target.stretch(rendered).map(|placed| (tile.id, placed))
-            })
+        let stretched: Vec<_> = self
+            .projected_tiles()
+            .map(|(id, _, placed)| (id, placed))
             .collect();
         for (id, placed) in &stretched {
             if self.stretch_grids.get(id) != Some(&placed.grid) {
@@ -965,7 +1010,8 @@ impl App {
                 let key = scrolling(self.tiles[index].key);
                 if current.contains(&key)
                     || (keep_protected
-                        && (protected.contains(&key) || self.resident.contains(&key)))
+                        && (protected.contains(&key)
+                            || self.resident.contains(&self.initial_tile(key))))
                 {
                     index += 1;
                     continue;
@@ -981,7 +1027,10 @@ impl App {
     fn forget_tiles(&mut self, forget: impl Fn(&CachedTile) -> bool) {
         let mut kept = Vec::with_capacity(self.tiles.len());
         for tile in self.tiles.drain(..) {
-            if forget(&tile) {
+            let remove = forget(&tile);
+            if remove && self.surface.shows(tile.id) {
+                self.retiring.push(tile);
+            } else if remove {
                 self.stretch_grids.remove(&tile.id);
                 self.outgoing.push_str(&kitty::delete(tile.id));
             } else {
@@ -1063,7 +1112,10 @@ impl App {
             (Vec::new(), Vec::new())
         };
         self.resident = resident;
-        let wanted = tile_keys(self.generation, &view);
+        let wanted: Vec<_> = tile_keys(self.generation, &view)
+            .into_iter()
+            .map(|key| self.initial_tile(key))
+            .collect();
         let drawn = self.requested_view.as_ref() == Some(&view);
         let view_ready = drawn && wanted.iter().all(|key| self.placed(*key).is_some());
         let sharpening: Vec<RenderKey> = if view_ready && settled && self.may_transmit(now) {
@@ -1221,6 +1273,10 @@ impl App {
         targets.into_iter().flatten().collect()
     }
 
+    fn initial_tile(&self, key: RenderKey) -> RenderKey {
+        if self.native_tiles { sharp(key) } else { key }
+    }
+
     fn prefetch_keys(&self, view: &View) -> (Vec<RenderKey>, Vec<RenderKey>) {
         let visible = self.visible_keys();
         let mut major: Vec<RenderKey> = Vec::new();
@@ -1228,7 +1284,11 @@ impl App {
         for target in self.prefetch_targets(view) {
             for placement in target.placements() {
                 let key = tile_key(self.generation, &target, placement.tile);
-                if visible.contains(&key) || major.contains(&key) {
+                if visible.contains(&key) {
+                    continue;
+                }
+                let key = self.initial_tile(key);
+                if major.contains(&key) {
                     continue;
                 }
                 if u32::from(placement.area.height) * 4 < target.pane.rows {
@@ -1353,7 +1413,7 @@ impl App {
             if self.ui.text {
                 frame.render_widget(&self.outline, pages);
             }
-        } else {
+        } else if !self.direct_pages() {
             self.draw_pages(frame, pages);
         }
         self.ui.draw(frame, true);

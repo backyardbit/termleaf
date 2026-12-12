@@ -3,10 +3,12 @@ mod macos;
 
 use ratatui_image::FontSize;
 
-const REPORTS_POINTS: [&str; 1] = ["tern"];
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PixelsPerPoint(u16);
+
+pub fn is_rex(program: Option<&str>) -> bool {
+    program.is_some_and(|name| name.eq_ignore_ascii_case("rex"))
+}
 
 impl PixelsPerPoint {
     pub const ONE: Self = Self(1);
@@ -16,12 +18,7 @@ impl PixelsPerPoint {
     }
 
     fn for_terminal(program: Option<&str>, display: impl FnOnce() -> Option<f64>) -> Self {
-        let reports_points = program.is_some_and(|program| {
-            REPORTS_POINTS
-                .iter()
-                .any(|name| program.eq_ignore_ascii_case(name))
-        });
-        if !reports_points {
+        if !is_rex(program) {
             return Self::ONE;
         }
         display()

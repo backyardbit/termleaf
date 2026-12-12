@@ -1,3 +1,4 @@
+pub mod surface;
 use std::fmt::Write as _;
 use std::io::Write as _;
 
