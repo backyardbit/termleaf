@@ -736,6 +736,28 @@ mod tests {
     }
 
     #[test]
+    fn fractional_zoom_keeps_adjacent_tile_rows_touching_when_scrolled() {
+        let sizes = vec![page(100.0, 4000.0)];
+        let small = view(at_one_to_one(sizes.clone()), 10, 150, 0, 0);
+        let large = view(
+            Layout::new(sizes, Scale::from_pixels_per_point(1.11), CELL),
+            12,
+            30,
+            95,
+            0,
+        );
+        let area = |row| {
+            let tile = Tile {
+                page: 0,
+                column: 0,
+                row,
+            };
+            large.stretch(rendered_at(&small, tile)).unwrap().area
+        };
+        assert_eq!(area(1).bottom(), area(2).top());
+    }
+
+    #[test]
     fn stretching_to_twice_the_scale_doubles_the_tile() {
         let sizes = vec![page(100.0, 200.0)];
         let small = view(at_one_to_one(sizes.clone()), 40, 40, 0, 0);

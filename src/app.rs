@@ -1569,6 +1569,8 @@ mod tests {
             file_name: "doc.pdf".to_owned(),
             viewer: Viewer::new(pages, CELL, pane),
             outline: OutlinePanel::new(outline),
+            surface: kitty::surface::Surface::default(),
+            native_tiles: false,
             cells: CellWatch::new(None, PixelsPerPoint::ONE),
             cell_due: None,
             search: Search::default(),
@@ -2191,6 +2193,109 @@ mod tests {
     }
 
     #[test]
+    fn rex_crops_a_scrolled_page_and_hides_it_under_the_outline() {
+        let (mut app, inbox) = headless_app_for(
+            &Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/outline.pdf"),
+            Pane {
+                columns: 80,
+                rows: 30,
+            },
+        );
+        app.native_tiles = true;
+        app.workspace.resize(Rect::new(0, 0, 82, 33));
+        settle(&mut app, &inbox);
+        let now = Instant::now();
+        app.prepare_frame(now);
+        app.outgoing.clear();
+        scroll_down(&mut app, 1);
+        app.prepare_frame(now);
+        assert!(app.outgoing.contains("x=0,y=20,w=640,h=280,c=64,r=14"));
+        assert!(!app.outgoing.contains("a=T"));
+        app.outgoing.clear();
+        app.prepare_frame(now);
+        assert!(!app.outgoing.contains("a=p,"));
+        app.handle(Event::Key(Key::Char('t')));
+        app.prepare_frame(now);
+        assert!(app.outgoing.contains("a=d,d=i,"));
+        app.outgoing.clear();
+        app.handle(Event::Key(Key::Char('t')));
+        app.prepare_frame(now);
+        assert!(app.outgoing.contains("a=p,"));
+        assert!(!app.outgoing.contains("a=T"));
+    }
+
+    #[test]
+    fn rex_replaces_the_old_tile_grid_after_a_height_change() {
+        let (mut app, inbox) = headless_app(Pane {
+            columns: 80,
+            rows: 30,
+        });
+        app.native_tiles = true;
+        app.workspace.resize(Rect::new(0, 0, 82, 33));
+        settle(&mut app, &inbox);
+        let now = Instant::now();
+        app.prepare_frame(now);
+        app.workspace.resize(Rect::new(0, 0, 82, 26));
+        app.fit_to_at(
+            CELL,
+            Pane {
+                columns: 80,
+                rows: 24,
+            },
+            now,
+        );
+        settle(&mut app, &inbox);
+        app.outgoing.clear();
+        app.prepare_frame(now + RESIZE_SETTLE);
+        assert!(app.outgoing.contains("a=d,d=i,"));
+        assert!(app.outgoing.contains("w=640,h=240,c=64,r=12"));
+    }
+
+    #[test]
+    fn rex_moves_whole_images_on_each_zoom_step_then_shows_native_tiles() {
+        let (mut app, inbox) = headless_app(Pane {
+            columns: 80,
+            rows: 30,
+        });
+        app.native_tiles = graphics::is_rex(Some("Rex"));
+        app.workspace.resize(Rect::new(0, 0, 82, 33));
+        settle(&mut app, &inbox);
+        let before = app.viewer.view().clone();
+        let first = app.placed(tile_keys(app.generation, &before)[0]).unwrap();
+        app.outgoing.clear();
+        let now = Instant::now();
+        for step in 0..2 {
+            let at = now + Duration::from_millis(step * 10);
+            app.apply_at(
+                Command::Magnify {
+                    per_mille: 1100,
+                    anchor: None,
+                },
+                at,
+            );
+            app.prepare_frame(at);
+            assert!(app.outgoing.contains("a=p,"));
+            assert!(!app.outgoing.contains("a=p,U=1"));
+            assert!(app.outgoing.contains("C=1"));
+            assert!(!drawn_rows(&mut app, 82, 33).join("").contains('\u{10eeee}'));
+            assert!(!app.outgoing.contains("a=T"));
+            app.outgoing.clear();
+        }
+        settle(&mut app, &inbox);
+        app.prepare_frame(now + RESIZE_SETTLE);
+        assert!(!app.outgoing.contains(&kitty::delete(first)));
+        assert!(app.outgoing.contains("a=d,d=i,"));
+        app.retire_replaced_tiles();
+        assert!(app.outgoing.contains(&kitty::delete(first)));
+        assert_ne!(app.shown.as_ref().unwrap().view, before);
+        for key in tile_keys(app.generation, app.viewer.view()) {
+            let id = app.placed(key).unwrap();
+            let [width, height, columns, rows] = transmitted_sizes(&app.outgoing, id);
+            assert_eq!((width, height), (columns * CELL.width, rows * CELL.height));
+        }
+    }
+
+    #[test]
     fn while_zooming_the_shown_tiles_are_stretched_instead_of_rendered() {
         let (mut app, inbox) = headless_app(Pane {
             columns: 80,
@@ -2294,6 +2399,26 @@ mod tests {
 
     fn scroll_down(app: &mut App, rows: i32) {
         app.viewer.apply(Command::Scroll { columns: 0, rows });
+    }
+
+    #[test]
+    fn rex_scrolls_with_one_image_pixel_per_screen_pixel_from_the_first_frame() {
+        let (mut app, inbox) = headless_app(Pane {
+            columns: 80,
+            rows: 30,
+        });
+        app.native_tiles = graphics::is_rex(Some("Rex"));
+        settle(&mut app, &inbox);
+        scroll_down(&mut app, 15);
+        let now = Instant::now() + RESIZE_SETTLE;
+        app.prepare_frame(now);
+        for key in tile_keys(app.generation, app.viewer.view()) {
+            if let Some(id) = app.placed(key) {
+                let [width, height, columns, rows] = transmitted_sizes(&app.outgoing, id);
+                assert_eq!((width, height), (columns * CELL.width, rows * CELL.height));
+            }
+        }
+        assert!(app.in_flight.iter().all(|key| key.density == Density::Full));
     }
 
     #[test]
