@@ -1,5 +1,6 @@
 mod points;
 mod query;
+pub use query::Colors;
 
 pub use points::PixelsPerPoint;
 
@@ -73,6 +74,7 @@ impl fmt::Display for Raster {
 }
 
 pub struct TerminalInfo {
+    pub colors: Colors,
     font_size: FontSize,
     pixels_per_point: PixelsPerPoint,
     cell_reported: bool,
@@ -121,7 +123,7 @@ pub fn detect(choice: Choice) -> Result<(Protocol, TerminalInfo)> {
         },
         ..QueryStdioOptions::default()
     };
-    let replies = query::read(
+    let (replies, colors) = query::read(
         std::io::stdin().as_fd(),
         &mut std::io::stdout(),
         hints.tmux,
@@ -133,6 +135,7 @@ pub fn detect(choice: Choice) -> Result<(Protocol, TerminalInfo)> {
         .and_then(|size| cell_of(&size))
         .map(|(width, height)| FontSize::new(width, height));
     let (found, mut terminal) = interpret(replies, hints, fallback);
+    terminal.colors = colors;
     terminal.pixels_per_point = PixelsPerPoint::detect();
     terminal.font_size = terminal.pixels_per_point.font(terminal.font_size);
     let protocol = decide(found, choice, Hints::from_env(), terminal.cell_reported)?;
@@ -257,6 +260,7 @@ fn interpret(
     (
         found,
         TerminalInfo {
+            colors: Colors::default(),
             font_size: font_size.unwrap_or(FontSize::new(10, 20)),
             pixels_per_point: PixelsPerPoint::ONE,
             cell_reported: font_size.is_some(),

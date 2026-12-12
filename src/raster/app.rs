@@ -611,6 +611,7 @@ impl App {
                 generation,
                 pages,
                 outline,
+                ..
             } if generation == self.requested_generation => {
                 self.generation = generation;
                 self.document_generation = generation;
@@ -1126,6 +1127,7 @@ mod tests {
         let before = app.viewer.view().top;
         app.requested_generation = 7;
         app.handle(Event::Renderer(Response::Loaded {
+            video: None,
             generation: 7,
             pages: crate::pdf::Pdf::from_bytes(&bytes).unwrap().pages(),
             outline: Vec::new(),
@@ -1371,7 +1373,7 @@ mod tests {
     fn capital_f_and_the_follow_commands_switch_follow_off_and_on() {
         let (mut app, _inbox) = headless_app(fixture("synctex/thesis.pdf"), PANE);
         app.handle(Event::Key(Key::Char('F')));
-        assert_eq!(app.status(), "page 1/5 · doc.pdf · follow off");
+        assert_eq!(app.status(), "page 1/5 · doc.pdf");
         for key in ":follow".chars() {
             app.handle(Event::Key(Key::Char(key)));
         }
@@ -1405,7 +1407,7 @@ mod tests {
         app.handle(intro(5));
         app.handle(Event::Renderer(Response::Unchanged { generation: 0 }));
         assert_eq!(app.viewer.page(), 1);
-        assert!(app.status().contains(" · follow: intro.tex:5"));
+        assert!(app.status().contains(" · Follow on · intro.tex:5"));
     }
 
     #[test]

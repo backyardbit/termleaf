@@ -26,6 +26,7 @@ pub struct RenderKey {
 enum Request {
     Load(Generation),
     Render(RenderKey),
+    Preview(RenderKey),
     Search(Ticket),
     Read {
         document: Generation,
@@ -49,6 +50,7 @@ pub enum Response {
         result: Result<Vec<Hit>, String>,
     },
     Loaded {
+        video: Option<crate::video::Clip>,
         generation: Generation,
         pages: Vec<PageInfo>,
         outline: Vec<Heading>,
@@ -97,6 +99,10 @@ impl Renderer {
         self.send(Request::Load(generation));
     }
 
+    pub fn preview(&self, key: RenderKey) {
+        self.send(Request::Preview(key));
+    }
+
     pub fn render(&self, key: RenderKey) {
         self.send(Request::Render(key));
     }
@@ -124,6 +130,17 @@ struct LoadedPdf {
 }
 
 fn load(path: &Path, generation: Generation, loaded: &mut Option<LoadedPdf>) -> Response {
+    if crate::video::recognizes(path) {
+        return match crate::video::probe(path) {
+            Ok(clip) => Response::Loaded {
+                generation,
+                video: Some(clip),
+                pages: vec![clip.page()],
+                outline: vec![],
+            },
+            Err(_) => Response::Unreadable { generation },
+        };
+    }
     let Ok(bytes) = fs::read(path) else {
         return Response::Unreadable { generation };
     };
@@ -133,7 +150,7 @@ fn load(path: &Path, generation: Generation, loaded: &mut Option<LoadedPdf>) -> 
     {
         return Response::Unchanged { generation };
     }
-    match Pdf::from_bytes(&bytes) {
+    match Pdf::from_file_bytes(&bytes, path) {
         Ok(pdf) => {
             let pages = pdf.pages();
             let outline = pdf.outline();
@@ -145,6 +162,7 @@ fn load(path: &Path, generation: Generation, loaded: &mut Option<LoadedPdf>) -> 
                 bytes,
             });
             Response::Loaded {
+                video: None,
                 generation,
                 pages,
                 outline,
@@ -211,7 +229,7 @@ fn serve(
                     current.highlights = highlights;
                 }
             }
-            Request::Render(key) => {
+            Request::Preview(key) | Request::Render(key) => {
                 let Some(current) = &mut loaded else {
                     continue;
                 };
@@ -305,11 +323,17 @@ fn next_request(pending: &mut Vec<Request>) -> Request {
     }
     if let Some(index) = pending
         .iter()
-        .position(|request| !matches!(request, Request::Render(_)))
+        .position(|request| !matches!(request, Request::Render(_) | Request::Preview(_)))
     {
         return pending.remove(index);
     }
-    let newest = pending.pop().unwrap_or(Request::Load(0));
+    let newest = match pending
+        .iter()
+        .rposition(|request| matches!(request, Request::Render(_)))
+    {
+        Some(index) => pending.remove(index),
+        None => pending.pop().unwrap_or(Request::Load(0)),
+    };
     pending.retain(|request| *request != newest);
     if let Request::Render(wanted) = &newest {
         pending.retain(|request| match request {
@@ -668,6 +692,34 @@ mod tests {
         let mut pending = vec![render(4), render(1), render(4)];
         assert_eq!(next_request(&mut pending), render(4));
         assert_eq!(pending, [render(1)]);
+    }
+
+    #[test]
+    fn thumbnail_requests_survive_a_page_scale_change_and_yield_to_the_page() {
+        let Request::Render(key) = render_at(1, 0.1) else {
+            unreachable!()
+        };
+        let mut pending = vec![render(2), Request::Preview(key)];
+        assert_eq!(next_request(&mut pending), render(2));
+        assert_eq!(next_request(&mut pending), Request::Preview(key));
+    }
+
+    #[test]
+    fn markdown_opens_as_a_searchable_document() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("README.md");
+        let mut loaded = None;
+        assert!(matches!(
+            load(&path, 1, &mut loaded),
+            Response::Loaded { .. }
+        ));
+        assert!(
+            !loaded
+                .unwrap()
+                .pdf
+                .search(0, "termleaf")
+                .unwrap()
+                .is_empty()
+        );
     }
 
     #[test]

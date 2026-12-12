@@ -21,6 +21,7 @@ pub enum Key {
     Backspace,
     Tab,
     Interrupt,
+    Controls,
 }
 
 pub fn decode(key: KeyEvent) -> Option<Key> {
@@ -42,6 +43,7 @@ pub fn decode(key: KeyEvent) -> Option<Key> {
         KeyCode::Esc => Some(Key::Escape),
         KeyCode::Backspace => Some(Key::Backspace),
         KeyCode::Tab => Some(Key::Tab),
+        KeyCode::F(2) => Some(Key::Controls),
         _ => None,
     }
 }
@@ -112,6 +114,14 @@ pub struct KeyParser {
 }
 
 impl KeyParser {
+    pub fn browsing(&self) -> bool {
+        self.command_line.is_none()
+            && self.search_line.is_none()
+            && !self.visual
+            && !self.outline
+            && !self.awaiting_second_g
+            && self.count.is_none()
+    }
     pub fn search_line(&self) -> Option<&str> {
         self.search_line.as_deref()
     }
@@ -343,6 +353,7 @@ impl KeyParser {
             | Key::Left
             | Key::Right
             | Key::PageUp
+            | Key::Controls
             | Key::PageDown => None,
         }
     }

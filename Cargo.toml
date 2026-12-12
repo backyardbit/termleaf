@@ -1,6 +1,6 @@
 [package]
 name = "termleaf"
-version = "0.5.0"
+version = "0.6.0"
 edition = "2024"
 license = "AGPL-3.0-or-later"
 description = "A live-reloading PDF viewer for the terminal, built for editing LaTeX next to it"
@@ -24,6 +24,9 @@ include = [
 anyhow = "1"
 base64-simd = "0.8"
 flate2 = "1"
+font-kit = "0.14"
+pathfinder_geometry = "0.5"
+tiny-skia = { version = "0.12", default-features = false, features = ["std", "simd"] }
 icy_sixel = "0.5"
 crossterm = "0.29"
 image = { version = "0.25", default-features = false, features = ["png"] }
@@ -35,6 +38,7 @@ serde_json = "1"
 sha2 = "0.10"
 signal-hook = "0.3"
 libc = "0.2"
+pulldown-cmark = { version = "0.13", default-features = false, features = ["html"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 core-foundation = "0.9"

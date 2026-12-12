@@ -1,6 +1,6 @@
 # termleaf
 
-A PDF viewer for the terminal that reloads whenever the file changes.
+A live-reloading document viewer for the terminal, built for reading PDFs beside your editor.
 
 Run it in a pane next to your editor while you write LaTeX. Every time your build tool (`latexmk -pvc`, texlab's build-on-save, `tectonic`, …) writes the PDF, termleaf redraws it and keeps you on the same page.
 
@@ -49,9 +49,40 @@ Building from source compiles MuPDF, which needs a C compiler, `make` and libcla
 
 ```sh
 termleaf thesis.pdf
+termleaf figure.svg
+termleaf README.md
 ```
 
 The file must exist when termleaf starts. If a later build leaves the PDF broken or half-written, termleaf keeps showing the last good page and marks the status bar `✗ unreadable` until the next good build.
+
+### Video playback
+
+Open local MP4, M4V, MOV, WebM, MKV, AVI, MPG or MPEG files with `termleaf movie.mp4` or the file picker. Playback requires Kitty graphics and both `ffmpeg` and `ffprobe` on PATH. Install them with `brew install ffmpeg` on macOS or `sudo apt install ffmpeg` on Debian and Ubuntu. Documents and images work without FFmpeg.
+
+Click the picture or press Space or `p` to pause and resume. Click the timeline to seek, use Left and Right to jump five seconds, or press `0` to rewind. At the end, play starts again. During a quick preview, Space returns to the previous file and `p` controls playback.
+
+Video previews are silent and use up to 640 × 480 pixels at 15 frames per second to limit terminal bandwidth. The decoder streams frames from disk. Codec availability depends on your FFmpeg installation.
+
+### Documents and previews
+
+Open a PDF, image (including PNG, JPEG and SVG), EPUB, CBZ or XPS file directly. Markdown (`.md`, `.markdown`) renders as a document. Common UTF-8 source and text files such as `.tex`, `.rs`, `.py` and `.txt` display as preformatted text. Markdown shows image descriptions and omits raw HTML. Document stylesheets are disabled, so book layouts can differ from a desktop reader.
+
+With Kitty graphics, termleaf draws the entire interface as images, including the toolbar, file picker, tabs, thumbnails, outline and status bar. At startup it asks the terminal for its background, foreground and blue palette color (OSC 11, 10 and 4). Missing colors use contrasting defaults. Restart termleaf after switching terminal themes. Click the toolbar to navigate, zoom, fit the document or search. Drag the right edge to scroll. Press **F2** to hide the controls and use the full pane width. The viewer works inside the terminal without a desktop window or a multiplexer extension. Sixel and iTerm2 keep the single-document interface.
+
+If a terminal script reads the status bar or outline as plain text, set `TERMLEAF_TEXT_LABELS=1` to keep those two areas readable by the script.
+
+| Kitty viewer | Action |
+| --- | --- |
+| `o` | Browse files in the current document’s folder. Use `j` / `k` or the arrows to move, Left to go up a folder, Enter or click to open, and Escape to cancel. Tab switches between the folder and open tabs. |
+| Space in the file picker | Preview a document. Press Space or Escape to go back, or Enter to keep it. |
+| `[` / `]` | Switch tabs. Click a tab to select it or its × to close it without selecting it. |
+| `W` | Close the current tab when another tab is open. |
+| `b` | Toggle page thumbnails. Scroll over the sidebar to browse and click to jump. The sidebar needs at least 25 columns. |
+| `F2` | Toggle the toolbar, tabs, scrollbar and thumbnails. |
+
+The active document reloads on changes. Switching back to a tab reads the file again and restores your zoom and position. If another file cannot open, the current document stays visible.
+
+### Navigation
 
 | Key | Action |
 | --- | --- |
@@ -164,7 +195,7 @@ Follow is on by default. As you move through a `.tex` file, termleaf shows the p
 | `:follow`, `:nofollow` | follow on, follow off |
 | `termleaf --no-follow thesis.pdf` | start with follow off |
 
-The status bar ends with `follow: nvim at chapters/intro.tex:12`, `follow: hx at …`, `follow: chapters/intro.tex:12` (from the Vim snippet or `termleaf --follow`), or `follow off`.
+When a source location maps to the PDF, the status bar shows `Follow on · nvim at chapters/intro.tex:12` or the corresponding editor and location. The indicator stays hidden when follow is off or waiting for its first match.
 
 - termleaf scrolls only when the line is on another page, or off screen because you zoomed in. Moving within a page leaves the view alone.
 - While termleaf has focus, editor moves are ignored, so they don't fight your own scrolling. Helix moves made meanwhile are caught up once termleaf loses focus.

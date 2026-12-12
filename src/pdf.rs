@@ -230,12 +230,57 @@ fn decode_whole_images_in(
     Ok(())
 }
 
+const TEXT_EXTENSIONS: &[&str] = &[
+    "txt", "text", "log", "rst", "tex", "bib", "sty", "csv", "tsv", "json", "jsonl", "toml",
+    "yaml", "yml", "xml", "ini", "conf", "cfg", "css", "rs", "py", "js", "jsx", "ts", "tsx", "go",
+    "java", "c", "cpp", "cc", "h", "hpp", "cs", "swift", "kt", "rb", "php", "lua", "sh", "bash",
+    "zsh", "fish", "sql", "diff", "patch",
+];
+
 impl Pdf {
+    pub fn from_file_bytes(bytes: &[u8], path: &std::path::Path) -> Result<Self> {
+        let extension = path
+            .extension()
+            .and_then(|s| s.to_str())
+            .unwrap_or_default()
+            .to_ascii_lowercase();
+        let markdown = matches!(extension.as_str(), "md" | "markdown");
+        if !markdown && !TEXT_EXTENSIONS.contains(&extension.as_str()) {
+            return Self::from_bytes(bytes);
+        }
+        if bytes.is_empty() || bytes.contains(&0) || bytes.starts_with(b"%PDF-") {
+            return Self::from_bytes(bytes);
+        }
+        let source = std::str::from_utf8(bytes).context("expected UTF-8 text")?;
+        if markdown {
+            return Self::from_bytes(crate::markdown::render(source).as_bytes());
+        }
+        let escaped = source
+            .replace('&', "&amp;amp;")
+            .replace('<', "&lt;")
+            .replace('>', "&gt;");
+        let html = format!(
+            r#"<html><head><meta charset="utf-8"></head><body><pre>{escaped}</pre></body></html>"#
+        );
+        Self::from_bytes(html.as_bytes())
+    }
+
     pub fn from_bytes(bytes: &[u8]) -> Result<Self> {
-        ensure!(is_complete(bytes), "the PDF is incomplete");
-        let document = Document::from_bytes(bytes, "application/pdf")?;
+        ensure!(!bytes.is_empty(), "the document is empty");
+        let complete = is_complete(bytes);
+        ensure!(
+            !bytes.starts_with(b"%PDF-") || complete,
+            "the PDF is incomplete"
+        );
+        static DISABLE_EXTERNAL_FONTS: std::sync::Once = std::sync::Once::new();
+        DISABLE_EXTERNAL_FONTS.call_once(|| mupdf::Context::get().set_use_document_css(false));
+        let document = Document::from_bytes(bytes, "")?;
+        ensure!(!document.is_pdf() || complete, "the PDF is incomplete");
         let page_count = usize::try_from(document.page_count()?)?;
-        ensure!(page_count > 0, "the PDF has no pages");
+        ensure!(page_count > 0, "the document has no pages");
+        if !document.is_pdf() {
+            document.load_page(0)?.bounds()?;
+        }
         Ok(Self {
             recorded: None,
             document,
@@ -560,6 +605,78 @@ mod tests {
             assert!(glyph.area.x0 >= 0.0 && glyph.area.x1 <= size.width);
             assert!(glyph.area.y0 >= 0.0 && glyph.area.y1 <= size.height);
             assert!(glyph.area.x0 <= glyph.area.x1 && glyph.area.y0 < glyph.area.y1);
+        }
+    }
+
+    #[test]
+    fn opens_and_renders_a_vector_image_without_a_filename() {
+        let mut pdf = Pdf::from_bytes(br#"<svg xmlns="http://www.w3.org/2000/svg" width="80" height="40"><rect width="80" height="40" fill="red"/></svg>"#).unwrap();
+        let tile = pdf
+            .render(
+                0,
+                Scale::from_pixels_per_point(1.0),
+                PixelRegion {
+                    x: 0,
+                    y: 0,
+                    width: 10,
+                    height: 10,
+                },
+            )
+            .unwrap();
+        assert_eq!(tile.get_pixel(5, 5).0, [255, 0, 0]);
+    }
+
+    #[test]
+    fn ignores_document_stylesheets_that_can_load_local_fonts() {
+        let html =
+            b"<html><head><style>p {display:none}</style></head><body><p>Visible</p></body></html>";
+        let pdf = Pdf::from_bytes(html).unwrap();
+        assert_eq!(pdf.search(0, "Visible").unwrap().len(), 1);
+    }
+
+    #[test]
+    fn source_files_show_literal_tags_and_entities() {
+        for name in ["sample.RS", "note.txt", "paper.tex"] {
+            let pdf = Pdf::from_file_bytes(b"<b> &lt; </b>", Path::new(name)).unwrap();
+            assert_eq!(pdf.search(0, "<b> &lt; </b>").unwrap().len(), 1);
+        }
+    }
+
+    #[test]
+    fn markdown_links_are_clickable_in_both_extensions() {
+        for name in ["README.md", "notes.MARKDOWN"] {
+            let pdf =
+                Pdf::from_file_bytes(b"[home](https://example.org)", Path::new(name)).unwrap();
+            assert!(matches!(
+                pdf.pages()[0].links[0].target,
+                Destination::Web(_)
+            ));
+        }
+    }
+
+    #[test]
+    fn only_opens_a_png_once_it_has_a_readable_page() {
+        let mut png = std::io::Cursor::new(Vec::new());
+        RgbImage::new(32, 16)
+            .write_to(&mut png, image::ImageFormat::Png)
+            .unwrap();
+        let bytes = png.into_inner();
+        assert!(Pdf::from_bytes(&bytes[..16]).is_err());
+        let pdf = Pdf::from_bytes(&bytes).unwrap();
+        let size = pdf.pages()[0].size;
+        assert_eq!(size.width, size.height * 2.0);
+    }
+
+    #[test]
+    fn a_pdf_header_alone_reports_an_incomplete_write() {
+        let error = Pdf::from_bytes(b"%PDF-1.7\n").err().unwrap();
+        assert_eq!(error.to_string(), "the PDF is incomplete");
+    }
+
+    #[test]
+    fn text_extensions_do_not_turn_empty_or_binary_data_into_pages() {
+        for bytes in [b"".as_slice(), b"hello\x00world", b"\xff"] {
+            assert!(Pdf::from_file_bytes(bytes, Path::new("source.txt")).is_err());
         }
     }
 

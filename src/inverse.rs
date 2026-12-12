@@ -233,12 +233,12 @@ mod tests {
     fn synctex_data_older_than_the_pdf_still_answers_with_a_warning() {
         let directory = scratch("stale");
         let pdf = thesis_in(&directory);
-        let an_hour_ago = SystemTime::now() - Duration::from_secs(3600);
+        let before_pdf = modified(&pdf).unwrap() - Duration::from_secs(3600);
         File::options()
             .write(true)
             .open(directory.join("doc.synctex.gz"))
             .unwrap()
-            .set_modified(an_hour_ago)
+            .set_modified(before_pdf)
             .unwrap();
         let mut inverse = Inverse::new(&pdf, Box::new(StatusOnly));
         assert_eq!(

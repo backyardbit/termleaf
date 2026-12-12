@@ -50,7 +50,7 @@ fn scenario(root: &Path) -> Outcome<()> {
         &work,
     )?;
     let status = server.wait_for_status("vim to open method.tex", |status| {
-        status.ends_with(" · follow: chapters/method.tex:1")
+        status.ends_with(" · Follow on · chapters/method.tex:1")
     })?;
     println!("ok   vim opened method.tex: {status}");
     lone_focus_in(&server, "vim")?;
@@ -138,13 +138,14 @@ fn scenario(root: &Path) -> Outcome<()> {
     client("chapters/intro.tex:5")?;
     let status = server.wait_for_status("the follow sent during a reload", |status| {
         status.starts_with("page 2/5 · ")
-            && status.ends_with(&format!(" · follow: chapters/intro.tex:5{STALE}"))
+            && status.ends_with(&format!(" · Follow on · chapters/intro.tex:5{STALE}"))
     })?;
     println!("ok   a follow sent while the PDF is rewritten lands, and warns: {status}");
     rewrite(&work.join("doc.synctex"))?;
     client("chapters/intro.tex:35")?;
     let status = server.wait_for_status("the fresh SyncTeX data", |status| {
-        status.starts_with("page 3/5 · ") && status.ends_with(" · follow: chapters/intro.tex:35")
+        status.starts_with("page 3/5 · ")
+            && status.ends_with(" · Follow on · chapters/intro.tex:35")
     })?;
     println!("ok   SyncTeX data written after the PDF is read again: {status}");
 
@@ -394,7 +395,7 @@ fn pages_until(server: &Server, settled: &str, pages: &mut Vec<String>) -> Outco
         {
             pages.push(page);
         }
-        if settled_at.is_none() && status.ends_with(&format!(" · follow: {settled}")) {
+        if settled_at.is_none() && status.ends_with(&format!(" · Follow on · {settled}")) {
             settled_at = Some(Instant::now());
         }
         match settled_at {
@@ -446,11 +447,11 @@ fn stays(server: &Server, label: &str, act: impl FnOnce() -> Outcome<()>) -> Out
 }
 
 fn turned_off(server: &Server, label: &str, page: &str) -> Outcome<()> {
-    let wanted = format!("{page} · doc.pdf · follow off");
-    poll(label, || (server.whole_status() == wanted).then_some(())).map_err(|error| {
+    let wanted = format!("{page} · doc.pdf");
+    poll(label, || (server.status() == wanted).then_some(())).map_err(|error| {
         failure(
             server,
-            &format!("{error}; last status: {:?}", server.whole_status()),
+            &format!("{error}; last status: {:?}", server.status()),
         )
     })
 }
