@@ -114,7 +114,7 @@ fn show(
     renderer.load(0);
     let (pages, outline) = match inbox.recv().context("the render thread stopped")? {
         Event::Renderer(Response::Loaded { pages, outline, .. }) => (pages, outline),
-        _ => bail!("{} is not a readable PDF", path.display()),
+        _ => bail!("{} is not a readable document", path.display()),
     };
     let _watcher = {
         let events = events.clone();
@@ -157,9 +157,13 @@ fn show(
         follow: Follow::new(options.follow).starting({
             let path = path.to_path_buf();
             move |gate| {
-                crate::editor::follow_editors(path, gate, move |request| {
-                    let _ = neovims.send(Event::Follow(request));
-                });
+                crate::editor::follow_editors(
+                    std::sync::Arc::new(std::sync::Mutex::new(path)),
+                    gate,
+                    move |request| {
+                        let _ = neovims.send(Event::Follow(request));
+                    },
+                );
             }
         }),
         file_name: path.file_name().map_or_else(

@@ -237,12 +237,19 @@ fn watch(
     });
 }
 
-fn follow_neovims(pdf: PathBuf, on_request: impl Fn(Request) + Send + Sync + 'static) {
+fn follow_neovims(pdf: Arc<Mutex<PathBuf>>, on_request: impl Fn(Request) + Send + Sync + 'static) {
     let on_request = Arc::new(on_request);
     let watched = Watched::default();
     thread::spawn(move || {
-        let mut inverse = Inverse::new(&pdf, Box::new(Jumper::default()));
+        let mut current = PathBuf::new();
+        let mut inverse = Inverse::new(&current, Box::new(Jumper::default()));
         loop {
+            if let Ok(path) = pdf.lock()
+                && *path != current
+            {
+                current.clone_from(&path);
+                inverse = Inverse::new(&current, Box::new(Jumper::default()));
+            }
             let inputs: Vec<PathBuf> = inverse
                 .synctex()
                 .map(|(synctex, _)| synctex.inputs().map(Path::to_path_buf).collect())
@@ -476,7 +483,7 @@ fn follow_helix(gate: Gate, on_request: impl Fn(Request) + Send + 'static) {
 }
 
 pub fn follow_editors(
-    pdf: PathBuf,
+    pdf: Arc<Mutex<PathBuf>>,
     gate: Gate,
     on_request: impl Fn(Request) + Send + Sync + 'static,
 ) {

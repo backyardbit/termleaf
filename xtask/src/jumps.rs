@@ -267,13 +267,6 @@ impl Server {
     }
 
     pub fn status(&self) -> String {
-        let status = self.whole_status();
-        status
-            .strip_suffix(" · follow off")
-            .map_or_else(|| status.clone(), str::to_owned)
-    }
-
-    pub fn whole_status(&self) -> String {
         status_line(&self.screen(&self.viewer))
             .unwrap_or_default()
             .to_owned()

@@ -291,6 +291,13 @@ pub struct Follow {
 }
 
 impl Follow {
+    pub fn switched(&mut self) {
+        self.reloading = false;
+        self.held = None;
+        self.parked = None;
+        self.last_page = None;
+        self.segment = None;
+    }
     pub fn new(on: bool) -> Self {
         let follow = Self {
             off: !on,
@@ -324,6 +331,7 @@ impl Follow {
             return;
         }
         self.off = !on;
+        self.segment = None;
         self.gate.turn(on);
         if on {
             self.started();
@@ -352,12 +360,7 @@ impl Follow {
     }
 
     pub fn beside(&self, notice: Option<&str>) -> Option<String> {
-        let segment = if self.off {
-            Some("follow off")
-        } else {
-            self.segment.as_deref()
-        };
-        let parts: Vec<&str> = notice.into_iter().chain(segment).collect();
+        let parts: Vec<&str> = notice.into_iter().chain(self.segment.as_deref()).collect();
         (!parts.is_empty()).then(|| parts.join(" · "))
     }
 
@@ -402,17 +405,18 @@ impl Follow {
             file: input,
             line: request.line,
         });
-        let mut segment = match request.editor {
-            Some(editor) => format!("follow: {editor} at {place}"),
-            None => format!("follow: {place}"),
+        let source = match request.editor {
+            Some(editor) => format!("{editor} at {place}"),
+            None => place,
         };
-        match target.filter(|target| target.page < viewer.page_count()) {
+        let mut segment = match target.filter(|target| target.page < viewer.page_count()) {
             Some(target) => {
                 viewer.show(target, self.last_page != Some(target.page));
                 self.last_page = Some(target.page);
+                format!("Follow on · {source}")
             }
-            None => segment.push_str(" not in the PDF"),
-        }
+            None => format!("follow: {source} not in the PDF"),
+        };
         if stale {
             segment.push_str(" · ");
             segment.push_str(STALE);
@@ -667,7 +671,7 @@ mod tests {
         assert_eq!(scene.viewer.page(), 2);
         assert_eq!(
             scene.segment().as_deref(),
-            Some("follow: chapters/intro.tex:35")
+            Some("Follow on · chapters/intro.tex:35")
         );
         let top = scene.viewer.view().top;
         scene.request("chapters/intro.tex", 36);
@@ -677,7 +681,7 @@ mod tests {
         assert_eq!(scene.viewer.page(), 2);
         assert_eq!(
             scene.follow.beside(Some("intro.tex:7")).as_deref(),
-            Some("intro.tex:7 · follow: chapters/intro.tex:36")
+            Some("intro.tex:7 · Follow on · chapters/intro.tex:36")
         );
     }
 
@@ -719,11 +723,11 @@ mod tests {
     fn off_keeps_the_newest_request_and_on_shows_it_at_once_even_with_focus() {
         let mut scene = Scene::new("switch", 5);
         scene.follow = Follow::new(false);
-        assert_eq!(scene.segment().as_deref(), Some("follow off"));
+        assert_eq!(scene.segment().as_deref(), None);
         scene.request("chapters/intro.tex", 35);
         scene.request("chapters/method.tex", 10);
         assert_eq!(scene.viewer.page(), 0);
-        assert_eq!(scene.segment().as_deref(), Some("follow off"));
+        assert_eq!(scene.segment().as_deref(), None);
         scene.follow.focus(true);
         scene
             .follow
@@ -731,18 +735,15 @@ mod tests {
         assert_eq!(scene.viewer.page(), 3);
         assert_eq!(
             scene.segment().as_deref(),
-            Some("follow: chapters/method.tex:10")
+            Some("Follow on · chapters/method.tex:10")
         );
         scene
             .follow
             .set(true, &mut scene.viewer, &mut scene.inverse);
         scene.follow.toggle(&mut scene.viewer, &mut scene.inverse);
-        assert_eq!(scene.segment().as_deref(), Some("follow off"));
+        assert_eq!(scene.segment().as_deref(), None);
         scene.follow.toggle(&mut scene.viewer, &mut scene.inverse);
-        assert_eq!(
-            scene.segment().as_deref(),
-            Some("follow: chapters/method.tex:10")
-        );
+        assert_eq!(scene.segment(), None);
         scene.follow.toggle(&mut scene.viewer, &mut scene.inverse);
         scene.request("chapters/intro.tex", 5);
         scene.follow.reloading();
@@ -844,18 +845,24 @@ mod tests {
             .write(true)
             .open(scene.directory.join("doc.synctex"))
             .unwrap()
-            .set_modified(SystemTime::now() - Duration::from_secs(3600))
+            .set_modified(
+                fs::metadata(scene.directory.join("doc.pdf"))
+                    .unwrap()
+                    .modified()
+                    .unwrap()
+                    - Duration::from_secs(3600),
+            )
             .unwrap();
         scene.request("chapters/intro.tex", 5);
         assert_eq!(
             scene.segment().as_deref(),
-            Some("follow: chapters/intro.tex:5 · SyncTeX data is older than the PDF")
+            Some("Follow on · chapters/intro.tex:5 · SyncTeX data is older than the PDF")
         );
         fs::remove_file(scene.directory.join("doc.synctex")).unwrap();
         scene.request("/elsewhere/intro.tex", 5);
         assert_eq!(
             scene.segment().as_deref(),
-            Some("follow: chapters/intro.tex:5 · SyncTeX data is older than the PDF")
+            Some("Follow on · chapters/intro.tex:5 · SyncTeX data is older than the PDF")
         );
         scene.request("chapters/intro.tex", 5);
         assert_eq!(

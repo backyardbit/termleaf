@@ -1,9 +1,14 @@
+mod interface;
+use interface::Interface;
+mod previews;
+mod workspace;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, SyncSender};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
+use workspace::Workspace;
 
 use anyhow::{Context, Result, bail};
 use crossterm::event::{
@@ -62,6 +67,7 @@ const SLOW_BYTES_PER_SECOND: f64 = 32_000_000.0;
 const LANDING: Duration = Duration::from_millis(16);
 const SLOW_PIPE_MEMORY: Duration = Duration::from_secs(1);
 
+#[derive(Clone, Copy)]
 pub struct Options {
     pub pinch: bool,
     pub follow: bool,
@@ -74,14 +80,16 @@ enum Event {
     Pinch(PinchInput),
     Focus(bool),
     Resized,
-    FileChanged,
+    FileChanged(Generation),
+    Watching(Generation, Result<notify::RecommendedWatcher>),
     TerminalClosed,
     Renderer(Response),
+    Painted(Vec<interface::Painted>),
     Encoded(u64, Encoded),
     Follow(Request),
 }
 
-pub fn run(path: PathBuf, options: Options, opened: impl FnOnce()) -> Result<Ending> {
+pub fn run(path: PathBuf, options: Options, mut opened: impl FnMut(&Path)) -> Result<Ending> {
     if !path.is_file() {
         bail!("no such file: {}", path.display());
     }
@@ -106,14 +114,14 @@ pub fn run(path: PathBuf, options: Options, opened: impl FnOnce()) -> Result<End
     renderer.load(0);
     let (pages, outline) = match inbox.recv().context("the render thread stopped")? {
         Event::Renderer(Response::Loaded { pages, outline, .. }) => (pages, outline),
-        _ => bail!("{} is not a readable PDF", path.display()),
+        _ => bail!("{} is not a readable document", path.display()),
     };
-    opened();
+    opened(&path);
 
     let _watcher = {
         let events = events.clone();
         watch(&path, move || {
-            let _ = events.send(Event::FileChanged);
+            let _ = events.send(Event::FileChanged(0));
         })?
     };
 
@@ -163,15 +171,22 @@ pub fn run(path: PathBuf, options: Options, opened: impl FnOnce()) -> Result<End
     let neovims = events.clone();
     spawn_input(events);
 
-    let pane = pane_of(page_area(terminal.get_frame().area()));
+    let mut workspace = Workspace::new(&path, Some(_watcher));
+    workspace.resize(terminal.get_frame().area());
+    let pane = pane_of(workspace.pages());
+    let editor_path = workspace.editor_path.clone();
     let mut app = App {
+        ui: Interface::new(
+            std::env::var("TERMLEAF_TEXT_LABELS").as_deref() == Ok("1"),
+            picker.colors,
+        ),
+        workspace,
         file_name: display_name(&path),
         inverse: Inverse::new(&path, Box::new(Jumper::default())),
         web: WebLinks::new(Box::new(SystemBrowser)),
         follow: Follow::new(options.follow).starting({
-            let path = path.clone();
             move |gate| {
-                editor::follow_editors(path, gate, move |request| {
+                editor::follow_editors(editor_path, gate, move |request| {
                     let _ = neovims.send(Event::Follow(request));
                 });
             }
@@ -221,9 +236,10 @@ pub fn run(path: PathBuf, options: Options, opened: impl FnOnce()) -> Result<End
         next_id: ImageId::first(),
         outgoing: String::new(),
     };
-    let result = app.event_loop(&mut terminal, &inbox);
+    let result = app.event_loop(&mut terminal, &inbox, &mut opened);
     drop(listener);
     app.forget_all_tiles();
+    app.ui.discard(&mut app.outgoing);
     let _ = app.flush(&mut terminal);
     let _ = execute!(std::io::stdout(), DisableFocusChange, DisableMouseCapture);
     crate::terminal::restore(terminal);
@@ -354,6 +370,7 @@ fn display_name(path: &Path) -> String {
     path.file_name()
         .map(|name| name.to_string_lossy().into_owned())
         .unwrap_or_else(|| path.display().to_string())
+        .replace(char::is_control, "�")
 }
 
 fn cell_size(font_size: FontSize) -> CellSize {
@@ -378,6 +395,7 @@ fn pane_of(area: Rect) -> Pane {
 }
 
 struct CachedTile {
+    thumbnail: bool,
     key: RenderKey,
     id: ImageId,
     bytes: usize,
@@ -406,6 +424,8 @@ impl Default for Travel {
 }
 
 struct App {
+    ui: Interface,
+    workspace: Workspace,
     file_name: String,
     viewer: Viewer,
     outline: OutlinePanel,
@@ -455,6 +475,7 @@ impl App {
         &mut self,
         terminal: &mut DefaultTerminal,
         inbox: &Receiver<Event>,
+        opened: &mut impl FnMut(&Path),
     ) -> Result<Ending> {
         loop {
             let size = terminal.size()?;
@@ -473,11 +494,12 @@ impl App {
                     );
                 }
             }
-            self.fit_to_at(
-                cell,
-                pane_of(page_area(Rect::new(0, 0, size.width, size.height))),
-                now,
-            );
+            self.workspace
+                .resize(Rect::new(0, 0, size.width, size.height));
+            if std::mem::take(&mut self.workspace.changed) {
+                opened(self.workspace.current());
+            }
+            self.fit_to_at(cell, pane_of(self.workspace.pages()), now);
             if self.cell_due.is_none() {
                 self.prepare_frame(now);
             }
@@ -485,6 +507,7 @@ impl App {
             self.web.expire(now);
             if self.cell_due.is_none() && self.may_transmit(now) {
                 self.resize_settles_at = None;
+                self.prepare_ui();
                 self.flush(terminal)?;
             }
             terminal.draw(|frame| self.draw(frame))?;
@@ -516,6 +539,11 @@ impl App {
             return Duration::ZERO;
         }
         [
+            self.workspace
+                .files
+                .as_ref()
+                .filter(|files| files.loading())
+                .map(|_| now + Duration::from_millis(20)),
             self.reload_at,
             self.resize_settles_at,
             self.zooming_until,
@@ -532,17 +560,22 @@ impl App {
 
     fn handle(&mut self, event: Event) -> Flow {
         match event {
+            Event::Key(key) if self.workspace_key(key) => {}
             Event::Key(key) => {
                 if let Some(command) = self.keys.feed(key) {
                     return self.apply(command);
                 }
             }
             Event::Mouse(input) => {
+                let Some(input) = self.page_input(input) else {
+                    return Flow::Continue;
+                };
                 self.pinch.pointer(input.at());
                 if let Some(command) = self.gestures.feed(input, Instant::now()) {
                     return self.apply(command);
                 }
             }
+            Event::Pinch(_) if self.workspace.files.is_some() => {}
             Event::Pinch(input) => {
                 if let Some(command) = self.pinch.feed(input) {
                     return self.apply(command);
@@ -554,12 +587,15 @@ impl App {
             }
             Event::TerminalClosed => return Flow::End(Ending::TerminalClosed),
             Event::Resized => {}
-            Event::FileChanged => {
+            Event::Watching(generation, watcher) => self.workspace.watching(generation, watcher),
+            Event::FileChanged(id) if !self.workspace.active_write(id) => {}
+            Event::FileChanged(_) => {
                 self.follow.reloading();
                 self.reload_retries = 0;
                 self.reload_at = Some(Instant::now() + RELOAD_SETTLE);
             }
             Event::Renderer(response) => self.receive(response),
+            Event::Painted(ready) => self.painted(ready),
             Event::Encoded(epoch, encoded) => self.receive_encoded(epoch, encoded),
             Event::Follow(request) => {
                 self.follow
@@ -644,7 +680,11 @@ impl App {
             _ => {}
         }
         let scale = self.viewer.view().layout.scale();
+        let before = self.viewer.page();
         self.viewer.apply(command);
+        if before != self.viewer.page() {
+            self.workspace.first = None;
+        }
         if self.viewer.view().layout.scale() != scale {
             self.zooming_until = Some(now + ZOOM_SETTLE);
         }
@@ -676,7 +716,9 @@ impl App {
         let stretched: Vec<(ImageId, Stretched)> = self
             .tiles
             .iter()
-            .filter(|tile| tile.key.scale == from && tile.key.generation == shown.generation)
+            .filter(|tile| {
+                !tile.thumbnail && tile.key.scale == from && tile.key.generation == shown.generation
+            })
             .filter_map(|tile| {
                 let rendered = RenderedTile {
                     page: tile.key.page,
@@ -743,7 +785,7 @@ impl App {
         self.renderer
             .highlight(self.document_generation, self.generation, self.highlights());
         let shown = self.shown.as_ref().map(|shown| shown.generation);
-        self.forget_tiles(|key| Some(key.generation) != shown);
+        self.forget_tiles(|tile| Some(tile.key.generation) != shown);
         self.shelf.forget(|_| true);
         self.in_flight.clear();
         self.requested_view = None;
@@ -756,6 +798,10 @@ impl App {
     }
 
     fn receive(&mut self, response: Response) {
+        if self.opening(&response) {
+            self.switch(response);
+            return;
+        }
         match response {
             Response::Loaded {
                 generation,
@@ -773,8 +819,8 @@ impl App {
                     .restart(&self.renderer, self.document_generation);
                 self.inverse.reloaded();
                 let shown = self.shown.as_ref().map(|shown| shown.generation);
-                self.forget_tiles(|key| {
-                    key.generation != generation && Some(key.generation) != shown
+                self.forget_tiles(|tile| {
+                    tile.key.generation != generation && Some(tile.key.generation) != shown
                 });
                 self.shelf.forget(|key| key.generation != generation);
                 self.in_flight.clear();
@@ -827,7 +873,8 @@ impl App {
             return;
         }
         if self.wanted.contains(&tile.key)
-            && tile_keys(self.generation, self.viewer.view()).contains(&scrolling(tile.key))
+            && (tile_keys(self.generation, self.viewer.view()).contains(&scrolling(tile.key))
+                || self.previews().iter().any(|p| p.key == tile.key))
         {
             self.store(&tile);
         } else {
@@ -847,6 +894,8 @@ impl App {
             self.retiring.extend::<Vec<CachedTile>>(retired);
         }
         self.tiles.push(CachedTile {
+            thumbnail: tile.key.density == Density::Full
+                && self.previews().iter().any(|p| p.key == tile.key),
             key: tile.key,
             id,
             bytes: tile.bytes,
@@ -864,6 +913,7 @@ impl App {
         let current = tile_keys(self.generation, self.viewer.view());
         let protected = self.visible_keys();
         let mut total = incoming
+            + self.ui.bytes()
             + self
                 .tiles
                 .iter()
@@ -889,10 +939,10 @@ impl App {
         }
     }
 
-    fn forget_tiles(&mut self, forget: impl Fn(&RenderKey) -> bool) {
+    fn forget_tiles(&mut self, forget: impl Fn(&CachedTile) -> bool) {
         let mut kept = Vec::with_capacity(self.tiles.len());
         for tile in self.tiles.drain(..) {
-            if forget(&tile.key) {
+            if forget(&tile) {
                 self.stretch_grids.remove(&tile.id);
                 self.outgoing.push_str(&kitty::delete(tile.id));
             } else {
@@ -930,6 +980,7 @@ impl App {
 
     fn visible_keys(&self) -> Vec<RenderKey> {
         let mut keys = tile_keys(self.generation, self.viewer.view());
+        keys.extend(self.previews().into_iter().map(|p| scrolling(p.key)));
         if let Some(shown) = &self.shown {
             keys.extend(tile_keys(shown.generation, &shown.view));
         }
@@ -985,16 +1036,21 @@ impl App {
         } else {
             Vec::new()
         };
+        let previews: Vec<_> = self.previews().into_iter().map(|p| p.key).collect();
         self.wanted.set(
             prefetch
                 .iter()
                 .chain(&wanted)
                 .chain(&sharpening)
+                .chain(&previews)
                 .copied()
                 .collect(),
         );
         self.in_flight.retain(|key| {
-            wanted.contains(key) || prefetch.contains(key) || sharpening.contains(key)
+            wanted.contains(key)
+                || prefetch.contains(key)
+                || sharpening.contains(key)
+                || previews.contains(key)
         });
         self.requested_view = Some(view.clone());
         let mut bump = !drawn;
@@ -1053,7 +1109,19 @@ impl App {
         let scale = view.layout.scale();
         let generation = self.generation;
         self.shown = Some(Shown { generation, view });
-        self.forget_tiles(|key| key.scale != scale || key.generation != generation);
+        self.forget_tiles(|tile| {
+            tile.key.generation != generation || (tile.key.scale != scale && !tile.thumbnail)
+        });
+        for key in previews {
+            if self.cached(key).is_none() && !self.in_flight.contains(&key) {
+                if let Some(tile) = self.shelf.take(key) {
+                    self.store(&tile);
+                } else {
+                    self.in_flight.push(key);
+                    self.renderer.preview(key);
+                }
+            }
+        }
     }
 
     fn pane_step(view: &View, down: bool) -> View {
@@ -1153,7 +1221,7 @@ impl App {
                 seen.push(key);
             }
         }
-        let mut total = seen.iter().fold(0, |total: usize, key| {
+        let mut total = seen.iter().fold(self.ui.bytes(), |total: usize, key| {
             total.saturating_add(tile_bytes(*key, cell))
         });
         let mut resident = Vec::new();
@@ -1215,7 +1283,6 @@ impl App {
             self.store(&tile);
             return;
         }
-        self.in_flight.retain(|pending| pending.scale == key.scale);
         self.in_flight.push(key);
         self.renderer.render(key);
     }
@@ -1231,28 +1298,36 @@ impl App {
             .map(|tile| tile.id)
     }
 
-    fn draw(&self, frame: &mut Frame) {
+    fn draw(&mut self, frame: &mut Frame) {
         let area = frame.area();
-        let pages = page_area(area);
+        self.workspace.resize(area);
+        let pages = self.workspace.pages();
+        self.ui.draw(frame, false);
+        self.draw_previews(frame);
         let status_area = Rect {
-            y: area.y + pages.height,
+            y: area.y + page_area(area).height,
             height: area.height.min(1),
             ..area
         };
 
         if self.outline.shown() {
-            frame.render_widget(&self.outline, pages);
+            if self.ui.text {
+                frame.render_widget(&self.outline, pages);
+            }
         } else {
             self.draw_pages(frame, pages);
-            kitty::finish_placeholders(frame.buffer_mut(), pages, ColourOutput::of_terminal());
         }
-        frame.render_widget(
-            Line::styled(
-                self.status(),
-                Style::default().add_modifier(Modifier::REVERSED),
-            ),
-            status_area,
-        );
+        self.ui.draw(frame, true);
+        kitty::finish_placeholders(frame.buffer_mut(), area, ColourOutput::of_terminal());
+        if self.ui.text || self.cell_due.is_some() {
+            frame.render_widget(
+                Line::styled(
+                    self.status(),
+                    Style::default().add_modifier(Modifier::REVERSED),
+                ),
+                status_area,
+            );
+        }
     }
 
     fn draw_pages(&self, frame: &mut Frame, pages: Rect) {
@@ -1298,22 +1373,11 @@ impl App {
         }
     }
 
-    fn status(&self) -> String {
-        if self.cell_due.is_some() {
-            return format!(
-                "{} · waiting for the terminal to report its cell pixel size",
-                self.file_name
-            );
-        }
-        if self.outline.shown() {
-            return self.outline.status(&self.file_name);
-        }
-        if let Some(query) = self.keys.search_line() {
-            return format!("/{query}");
-        }
+    fn notice(&self) -> String {
         let search = self.search.status();
         let notice = self.follow.beside(self.inverse.notice());
-        let notice = [
+        [
+            self.preview_notice(),
             self.visual.status(),
             notice,
             self.web.notice().map(str::to_owned),
@@ -1322,7 +1386,25 @@ impl App {
         .into_iter()
         .flatten()
         .collect::<Vec<_>>()
-        .join(" · ");
+        .join(" · ")
+    }
+    fn status(&self) -> String {
+        if self.cell_due.is_some() {
+            return format!(
+                "{} · waiting for the terminal to report its cell pixel size",
+                self.file_name
+            );
+        }
+        if let Some(notice) = self.opening_notice() {
+            return notice;
+        }
+        if self.outline.shown() {
+            return self.outline.status(&self.file_name);
+        }
+        if let Some(query) = self.keys.search_line() {
+            return format!("/{query}");
+        }
+        let notice = self.notice();
         self.viewer.status_line(
             &self.file_name,
             self.keys.command_line(),
@@ -1404,7 +1486,7 @@ mod tests {
         height: 20,
     };
 
-    fn headless_app(pane: Pane) -> (App, Receiver<Event>) {
+    pub(super) fn headless_app(pane: Pane) -> (App, Receiver<Event>) {
         headless_app_for(
             &Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/three-pages.pdf"),
             pane,
@@ -1443,6 +1525,8 @@ mod tests {
             panic!("the fixture did not load");
         };
         let app = App {
+            ui: Interface::new(true, graphics::Colors::default()),
+            workspace: Workspace::new(path, None),
             file_name: "doc.pdf".to_owned(),
             viewer: Viewer::new(pages, CELL, pane),
             outline: OutlinePanel::new(outline),
@@ -1531,7 +1615,7 @@ mod tests {
         }
     }
 
-    fn drawn_rows(app: &App, columns: u16, rows: u16) -> Vec<String> {
+    fn drawn_rows(app: &mut App, columns: u16, rows: u16) -> Vec<String> {
         let mut terminal =
             ratatui::Terminal::new(ratatui::backend::TestBackend::new(columns, rows)).unwrap();
         let drawn = terminal.draw(|frame| app.draw(frame)).unwrap();
@@ -1556,12 +1640,13 @@ mod tests {
         );
         settle(&mut app, &inbox);
         app.handle(Event::Key(Key::Char('t')));
-        let rows = drawn_rows(&app, 40, 13);
+        app.handle(Event::Key(Key::Controls));
+        let rows = drawn_rows(&mut app, 40, 13);
         assert!(rows[0].starts_with("Introduction"), "{rows:?}");
         assert!(rows[1].starts_with("  Background"), "{rows:?}");
         assert!(rows[12].starts_with("contents 2/6 · doc.pdf"), "{rows:?}");
         app.handle(Event::Key(Key::Char('t')));
-        let rows = drawn_rows(&app, 40, 13);
+        let rows = drawn_rows(&mut app, 40, 13);
         assert!(!rows[0].contains("Introduction"), "{rows:?}");
         assert!(rows[12].starts_with("page 1/3"), "{rows:?}");
     }
@@ -2687,7 +2772,7 @@ mod tests {
     fn capital_f_and_the_follow_commands_switch_follow_off_and_on() {
         let (mut app, _inbox) = headless_app_for(&thesis(), THESIS_PANE);
         app.handle(Event::Key(Key::Char('F')));
-        assert_eq!(app.status(), "page 1/5 · doc.pdf · follow off");
+        assert_eq!(app.status(), "page 1/5 · doc.pdf");
         for key in ":follow".chars() {
             app.handle(Event::Key(Key::Char(key)));
         }
@@ -2710,18 +2795,18 @@ mod tests {
         app.handle(intro(35));
         assert_eq!(app.viewer.page(), 0);
         app.handle(Event::Focus(false));
-        app.handle(Event::FileChanged);
+        app.handle(Event::FileChanged(0));
         app.handle(intro(35));
         assert_eq!(app.viewer.page(), 0);
         app.reload_at = None;
         app.reload_retries = MAX_RELOAD_RETRIES;
         app.handle(Event::Renderer(Response::Unreadable { generation: 0 }));
         assert_eq!(app.viewer.page(), 2);
-        app.handle(Event::FileChanged);
+        app.handle(Event::FileChanged(0));
         app.handle(intro(5));
         app.handle(Event::Renderer(Response::Unchanged { generation: 0 }));
         assert_eq!(app.viewer.page(), 1);
-        assert!(app.status().contains(" · follow: nvim at intro.tex:5"));
+        assert!(app.status().contains(" · Follow on · nvim at intro.tex:5"));
     }
 
     #[test]

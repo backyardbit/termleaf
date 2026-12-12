@@ -55,6 +55,17 @@ impl Viewer {
         }
     }
 
+    pub fn bookmark(&self) -> (Zoom, Position) {
+        (self.zoom, self.top_left())
+    }
+    pub fn restore(&mut self, (zoom, position): (Zoom, Position)) {
+        self.fit(zoom, None);
+        self.scroll_to(position);
+    }
+    pub fn zoom(&self) -> Zoom {
+        self.zoom
+    }
+
     pub fn view(&self) -> &View {
         &self.view
     }
@@ -153,6 +164,24 @@ impl Viewer {
         self.view.page_under(at.column, at.row)
     }
 
+    pub fn failed_reload(&self) -> bool {
+        self.file_state == FileState::Unreadable
+    }
+
+    pub fn zoom_label(&self) -> String {
+        match self.zoom {
+            Zoom::FitWidth => "Fit width".to_owned(),
+            Zoom::FitPage => "Fit page".to_owned(),
+            Zoom::Free(_) => self.zoom_percent(),
+        }
+    }
+
+    pub fn zoom_percent(&self) -> String {
+        let fit = self.scale_for(Zoom::FitWidth, self.view.layout.cell(), self.view.pane);
+        let percent = 100.0 * self.view.layout.scale().pixels_per_point() / fit.pixels_per_point();
+        format!("{}%", nearest_whole(percent))
+    }
+
     pub fn status_line(
         &self,
         file_name: &str,
@@ -166,11 +195,7 @@ impl Viewer {
         match self.zoom {
             Zoom::FitWidth => {}
             Zoom::FitPage => parts.push("fit page".to_owned()),
-            Zoom::Free(scale) => {
-                let fit = self.scale_for(Zoom::FitWidth, self.view.layout.cell(), self.view.pane);
-                let percent = 100.0 * scale.pixels_per_point() / fit.pixels_per_point();
-                parts.push(format!("{}%", nearest_whole(percent)));
-            }
+            Zoom::Free(_) => parts.push(self.zoom_label()),
         }
         parts.push(file_name.to_owned());
         if self.file_state == FileState::Unreadable {

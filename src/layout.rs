@@ -241,7 +241,7 @@ impl Layout {
         }
     }
 
-    fn size(&self, page: usize) -> PageSize {
+    pub fn size(&self, page: usize) -> PageSize {
         self.sizes.get(page).copied().unwrap_or(PageSize {
             width: 1.0,
             height: 1.0,

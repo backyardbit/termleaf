@@ -119,6 +119,26 @@ impl OutlinePanel {
         self.headings.len().saturating_sub(1)
     }
 
+    pub fn visible_headings(&self, rows: usize) -> Vec<(usize, String, Option<usize>, bool)> {
+        if self.headings.is_empty() {
+            return vec![(0, NO_OUTLINE.to_owned(), None, false)];
+        }
+        self.headings
+            .iter()
+            .enumerate()
+            .skip(self.first_shown(rows))
+            .take(rows)
+            .map(|(i, h)| {
+                (
+                    h.depth,
+                    h.title.clone(),
+                    h.target.map(|t| t.page + 1),
+                    i == self.selected,
+                )
+            })
+            .collect()
+    }
+
     fn first_shown(&self, rows: usize) -> usize {
         self.selected
             .saturating_sub(rows / 2)

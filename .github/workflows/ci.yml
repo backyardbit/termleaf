@@ -41,6 +41,7 @@ jobs:
     name: follow (macos-latest)
     runs-on: macos-latest
     env:
+      TERMLEAF_TEXT_LABELS: "1"
       HOMEBREW_NO_AUTO_UPDATE: "1"
       HOMEBREW_NO_INSTALL_CLEANUP: "1"
       HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK: "1"
@@ -61,6 +62,7 @@ jobs:
   e2e:
     runs-on: ubuntu-24.04
     env:
+      TERMLEAF_TEXT_LABELS: "1"
       GH_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/checkout@v5

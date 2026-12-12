@@ -4,27 +4,96 @@ use std::time::Instant;
 
 use ratatui_image::picker::cap_parser::{Parser, QueryStdioOptions, Response};
 
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Colors {
+    pub background: Option<[u8; 3]>,
+    pub foreground: Option<[u8; 3]>,
+    pub accent: Option<[u8; 3]>,
+}
+
+fn channel(value: &str) -> Option<u8> {
+    if !value.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    let raw = u16::from_str_radix(value, 16).ok()?;
+    match value.len() {
+        1 => u8::try_from(raw * 17).ok(),
+        2..=4 => u8::try_from(raw >> (4 * (value.len() - 2))).ok(),
+        _ => None,
+    }
+}
+
+impl Colors {
+    fn record(&mut self, reply: &str) {
+        let Some((role, value)) = reply.split_once(";rgb:") else {
+            return;
+        };
+        let mut channels = value.split('/');
+        let (Some(r), Some(g), Some(b), None) = (
+            channels.next().and_then(channel),
+            channels.next().and_then(channel),
+            channels.next().and_then(channel),
+            channels.next(),
+        ) else {
+            return;
+        };
+        let field = match role {
+            "10" => &mut self.foreground,
+            "11" => &mut self.background,
+            "4;4" => &mut self.accent,
+            _ => return,
+        };
+        *field = Some([r, g, b]);
+    }
+}
+
 pub fn read(
     input: BorrowedFd<'_>,
     output: &mut impl Write,
     tmux: bool,
     options: QueryStdioOptions,
-) -> io::Result<Vec<Response>> {
+) -> io::Result<(Vec<Response>, Colors)> {
     let timeout = options.timeout;
+    let (start, esc, end) = Parser::tmux_start_escape_end(tmux);
+    write!(
+        output,
+        "{start}{esc}]10;?\x07{esc}]11;?\x07{esc}]4;4;?\x07{end}"
+    )?;
     output.write_all(Parser::query(tmux, options).as_bytes())?;
     output.flush()?;
     let deadline = Instant::now() + timeout;
     let mut parser = Parser::new();
     let mut responses = Vec::new();
+    let mut colors = Colors::default();
+    let mut osc = String::new();
+    let mut recording = false;
+    let mut escaped = false;
     while let Some(byte) = read_byte(input, deadline)? {
+        if escaped && byte == b']' {
+            osc.clear();
+            recording = true;
+        } else if recording {
+            if byte == 7 || (escaped && byte == b'\\') {
+                colors.record(&osc);
+                recording = false;
+            } else if osc.len() >= 64 || (escaped && byte != b'\\') {
+                recording = false;
+            } else if byte != 27 {
+                osc.push(char::from(byte));
+            }
+        }
+        escaped = byte == 27;
         for response in parser.push(char::from(byte)) {
+            if matches!(response, Response::Background(..)) {
+                continue;
+            }
             if response == Response::Status {
-                return Ok(responses);
+                return Ok((responses, colors));
             }
             responses.push(response);
         }
     }
-    Ok(responses)
+    Ok((responses, colors))
 }
 
 fn read_byte(input: BorrowedFd<'_>, deadline: Instant) -> io::Result<Option<u8>> {
@@ -81,9 +150,31 @@ mod tests {
     use std::time::Duration;
 
     #[test]
+    fn theme_replies_keep_their_roles_and_leave_the_next_key_alone() {
+        let (mut terminal, mut input) = UnixStream::pair().unwrap();
+        terminal.write_all(b"\x1b]4;4;rgb:7a/a2/f7\x1b\\\x1b]11;rgb:1a1a/1b1b/2626\x07\x1b]10;rgb:c0c/cac/f5f\x07\x1b_Gi=31;OK\x1b\\\x1b[0nj").unwrap();
+        let mut query = Vec::new();
+        let (replies, colors) = read(
+            input.as_fd(),
+            &mut query,
+            false,
+            QueryStdioOptions::default(),
+        )
+        .unwrap();
+        assert_eq!(colors.background, Some([26, 27, 38]));
+        assert_eq!(colors.foreground, Some([192, 202, 245]));
+        assert_eq!(colors.accent, Some([122, 162, 247]));
+        assert!(replies.contains(&Response::Kitty));
+        assert!(String::from_utf8(query).unwrap().contains("]11;?"));
+        let mut key = [0];
+        input.read_exact(&mut key).unwrap();
+        assert_eq!(&key, b"j");
+    }
+
+    #[test]
     fn an_unanswered_query_leaves_the_next_key_for_the_input_loop() {
         let (mut terminal, mut input) = UnixStream::pair().unwrap();
-        let replies = read(
+        let (replies, _) = read(
             input.as_fd(),
             &mut Vec::new(),
             false,
@@ -109,7 +200,7 @@ mod tests {
         terminal
             .write_all(b"\x1b_Gi=31;OK\x1b\\\x1b_Gi=32;OK\x1b\\\x1b[6;20;10t\x1b[0nF")
             .unwrap();
-        let replies = read(
+        let (replies, _) = read(
             input.as_fd(),
             &mut Vec::new(),
             false,

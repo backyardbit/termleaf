@@ -1,14 +1,17 @@
 mod app;
 mod browser;
 mod clipboard;
+mod controls;
 mod editor;
 mod encoder;
+mod files;
 mod follow;
 mod graphics;
 mod inverse;
 mod keys;
 mod kitty;
 mod layout;
+mod markdown;
 mod mouse;
 mod outline;
 mod pdf;
@@ -31,10 +34,17 @@ use std::process::ExitCode;
 use crate::graphics::Choice;
 use crate::resume::{Reporter, Resume, Token};
 
-const USAGE: &str = "usage: termleaf [--no-pinch] [--no-follow] [--graphics <protocol>] <file.pdf>
+const USAGE: &str = "usage: termleaf [--no-pinch] [--no-follow] [--graphics <protocol>] <file>
        termleaf --follow <file.tex>:<line>[:<column>]
 
-Shows a PDF in the terminal and reloads it whenever the file changes.
+Shows a document in the terminal and reloads it whenever the file changes.
+Opens PDFs, images, SVG, EPUB, CBZ, XPS, Markdown and UTF-8 source files.
+
+Kitty viewer:
+  o            browse files (Enter opens, Space previews, Tab lists open tabs)
+  [ / ]        previous / next tab (W closes the current tab)
+  b            page thumbnails
+  F2           hide or show viewer controls
 
 keys:
   j / k        next / previous page (takes a count, e.g. 5j)
@@ -42,7 +52,7 @@ keys:
   :<n>         go to page n
   + / -        zoom in / out (= also zooms in)
   s / a        fit width / fit page
-  /            search PDF text (Enter submits, Escape cancels/dismisses)
+  /            search document text (Enter submits, Escape cancels/dismisses)
   n / N        next / previous match, wrapping at the ends
   t            table of contents (j/k move, Enter jumps, t/q/Escape close)
   F            follow the editor on / off (also :follow and :nofollow)
@@ -193,15 +203,15 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    let resume = token
-        .map(Reporter::new)
-        .zip(resume_command(&path, &options));
-    let ended = app::run(path, options, || {
-        if let Some((reporter, command)) = &resume {
-            reporter.send(command, &mut std::io::stdout());
+    let resume = token.map(Reporter::new);
+    let ended = app::run(path, options, |file| {
+        if let Some(reporter) = &resume
+            && let Some(command) = resume_command(file, &options)
+        {
+            reporter.send(&command, &mut std::io::stdout());
         }
     });
-    if let Some((reporter, _)) = &resume
+    if let Some(reporter) = &resume
         && let Some(after) = resume_after(&ended)
     {
         reporter.send(&after, &mut std::io::stdout());
