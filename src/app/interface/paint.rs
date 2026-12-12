@@ -29,6 +29,12 @@ pub(super) fn render(panel: &Panel, fonts: &mut Fonts, theme: Theme) -> Option<R
         ch: units(panel.cell.height),
     };
     match &panel.body {
+        Body::Movie(_) => return None,
+        Body::Playback {
+            position,
+            duration,
+            paused,
+        } => c.playback(*position, *duration, *paused),
         Body::Toolbar(buttons) => c.toolbar(buttons),
         Body::Track(top, len) => {
             c.image.fill(rgb(theme.base));
@@ -346,6 +352,64 @@ impl Canvas<'_> {
             (u * 1.85).max(1.2),
         );
     }
+    fn playback(
+        &mut self,
+        position: std::time::Duration,
+        duration: std::time::Duration,
+        paused: bool,
+    ) {
+        use crate::video::{EDGE, clock};
+        let cw = self.cw;
+        let y = self.h * 0.5;
+        let ink = self.theme.ink;
+        let size = (self.ch * 0.83).min(y * 1.4);
+        self.icon(Action::Files, 2. * cw, y, size, ink);
+        self.icon(Action::Hide, self.w - 2. * cw, y, size, ink);
+        let x = (6. * cw).min(self.w * 0.5);
+        let d = size * 0.32;
+        if paused {
+            let mut p = PathBuilder::new();
+            p.move_to(x - d * 0.7, y - d);
+            p.line_to(x + d, y);
+            p.line_to(x - d * 0.7, y + d);
+            p.close();
+            self.path(p.finish(), ink, 0.);
+        } else {
+            for a in [-0.7, 0.28] {
+                self.round([x + a * d, y - d, 0.42 * d, 2. * d], 0.15 * d, ink);
+            }
+        }
+        let edge = f32::from(EDGE) * cw;
+        let width = self.w - 2. * edge;
+        if width > 0. {
+            let progress = width * (position.as_secs_f32() / duration.as_secs_f32()).clamp(0., 1.);
+            self.round([edge, y - 2., width, 4.], 2., self.theme.rule);
+            self.round([edge, y - 2., progress, 4.], 2., self.theme.accent);
+            self.path(
+                PathBuilder::from_circle(edge + progress, y, size * 0.23),
+                self.theme.accent,
+                0.,
+            );
+            self.text(
+                &clock(position),
+                [7.5 * cw, y, 6. * cw],
+                0.54,
+                ink,
+                false,
+                true,
+            );
+            self.text(
+                &clock(duration),
+                [self.w - edge + cw, y, 8. * cw],
+                0.54,
+                ink,
+                false,
+                true,
+            );
+        }
+        self.round([0., self.h - 1., self.w, 1.], 0., self.theme.rule);
+    }
+
     fn toolbar(&mut self, buttons: &[Button]) {
         let middle = self.h * 0.5;
         let h = (self.h * 0.84).min(self.ch * 1.34);

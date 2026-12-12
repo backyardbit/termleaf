@@ -50,6 +50,7 @@ pub enum Response {
         result: Result<Vec<Hit>, String>,
     },
     Loaded {
+        video: Option<crate::video::Clip>,
         generation: Generation,
         pages: Vec<PageInfo>,
         outline: Vec<Heading>,
@@ -129,6 +130,17 @@ struct LoadedPdf {
 }
 
 fn load(path: &Path, generation: Generation, loaded: &mut Option<LoadedPdf>) -> Response {
+    if crate::video::recognizes(path) {
+        return match crate::video::probe(path) {
+            Ok(clip) => Response::Loaded {
+                generation,
+                video: Some(clip),
+                pages: vec![clip.page()],
+                outline: vec![],
+            },
+            Err(_) => Response::Unreadable { generation },
+        };
+    }
     let Ok(bytes) = fs::read(path) else {
         return Response::Unreadable { generation };
     };
@@ -150,6 +162,7 @@ fn load(path: &Path, generation: Generation, loaded: &mut Option<LoadedPdf>) -> 
                 bytes,
             });
             Response::Loaded {
+                video: None,
                 generation,
                 pages,
                 outline,

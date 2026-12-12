@@ -611,6 +611,7 @@ impl App {
                 generation,
                 pages,
                 outline,
+                ..
             } if generation == self.requested_generation => {
                 self.generation = generation;
                 self.document_generation = generation;
@@ -1126,6 +1127,7 @@ mod tests {
         let before = app.viewer.view().top;
         app.requested_generation = 7;
         app.handle(Event::Renderer(Response::Loaded {
+            video: None,
             generation: 7,
             pages: crate::pdf::Pdf::from_bytes(&bytes).unwrap().pages(),
             outline: Vec::new(),

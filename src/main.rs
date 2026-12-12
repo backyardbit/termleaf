@@ -24,6 +24,7 @@ mod selection;
 mod shelf;
 mod synctex;
 mod terminal;
+mod video;
 mod viewer;
 mod visual;
 mod watch;
@@ -39,6 +40,7 @@ const USAGE: &str = "usage: termleaf [--no-pinch] [--no-follow] [--graphics <pro
 
 Shows a document in the terminal and reloads it whenever the file changes.
 Opens PDFs, images, SVG, EPUB, CBZ, XPS, Markdown and UTF-8 source files.
+Video previews require Kitty graphics and FFmpeg. Space pauses, arrows seek.
 
 Kitty viewer:
   o            browse files (Enter opens, Space previews, Tab lists open tabs)

@@ -2,7 +2,7 @@ use super::interface::{Body, CLOSE_COLUMNS, Panel, TabHover, Thumbnail};
 use super::*;
 use crate::layout::Position;
 use crate::viewer::Zoom;
-use crate::{controls, files};
+use crate::{controls, files, video};
 
 #[cfg(test)]
 mod tests;
@@ -42,6 +42,7 @@ struct Pending {
 }
 
 pub(super) struct Workspace {
+    pub(super) player: Option<video::Player>,
     area: Rect,
     tabs: Vec<Tab>,
     active: usize,
@@ -65,6 +66,7 @@ impl Workspace {
         let path = std::path::absolute(path).unwrap_or_else(|_| path.to_owned());
         Self {
             editor_path: Arc::new(Mutex::new(path.clone())),
+            player: None,
             tabs: vec![Tab {
                 path,
                 bookmark: None,
@@ -122,7 +124,11 @@ impl Workspace {
         let mut area = page_area(self.area);
         if self.visible() {
             let top = if self.area.height >= 28 { 2 } else { 1 } + self.tab_row();
-            let left = if self.thumbnails && area.width >= 25 && area.height >= top + 3 {
+            let left = if self.player.is_none()
+                && self.thumbnails
+                && area.width >= 25
+                && area.height >= top + 3
+            {
                 (area.width / 5).clamp(9, 16)
             } else {
                 1
@@ -215,12 +221,17 @@ impl App {
         };
         let name = display_name(&pending.path);
         let Response::Loaded {
+            video,
             generation,
             pages,
             outline,
         } = response
         else {
-            self.workspace.notice = Some(format!("Cannot open {name}"));
+            self.workspace.notice = Some(if video::recognizes(&pending.path) {
+                format!("Cannot open {name}. Check the video and FFmpeg installation.")
+            } else {
+                format!("Cannot open {name}")
+            });
             return;
         };
         let ws = &mut self.workspace;
@@ -250,6 +261,10 @@ impl App {
                 });
                 ws.tabs.len() - 1
             });
+        ws.player = video.map(|clip| video::Player::new(ws.current(), clip));
+        self.shelf_waits = false;
+        self.landing = false;
+        ws.dragging = false;
         ws.changed = true;
         ws.first = None;
         ws.files = None;
@@ -361,7 +376,7 @@ impl App {
             }
             Key::Enter if ws.back.is_some() => ws.back = None,
             Key::Char('o') => ws.picker(),
-            Key::Char('b') => self.toggle_thumbnails(),
+            Key::Char('b') if ws.player.is_none() => self.toggle_thumbnails(),
             Key::Char('W') if ws.tabs.len() > 1 => {
                 let active = ws.active;
                 self.close_tab(active);
@@ -371,6 +386,22 @@ impl App {
                 let step = if key == Key::Char(']') { 1 } else { n - 1 };
                 let path = ws.tabs[(ws.active + step) % n].path.clone();
                 self.open(path, Mode::Open);
+            }
+            Key::Char('q') => return false,
+            _ if ws.player.is_some() => {
+                if let Some(player) = &mut ws.player {
+                    match key {
+                        Key::Char(' ' | 'k' | 'p') => player.toggle(),
+                        Key::Left | Key::Char('h') => {
+                            player.seek(player.position.saturating_sub(Duration::from_secs(5)))
+                        }
+                        Key::Right | Key::Char('l') => {
+                            player.seek(player.position + Duration::from_secs(5))
+                        }
+                        Key::Char('0') => player.seek(Duration::ZERO),
+                        _ => {}
+                    }
+                }
             }
             _ => return false,
         }
@@ -406,6 +437,25 @@ impl App {
         ws.hover = Some(at);
         let pages = ws.pages();
         let press = matches!(input, MouseInput::Press(_));
+        if ws.player.is_some() && at.row >= ws.tab_row() {
+            if press {
+                if at.row < pages.y && at.column < 4 {
+                    ws.picker();
+                } else if at.row < pages.y && at.column >= ws.area.width.saturating_sub(4) {
+                    ws.hidden = true;
+                } else if let Some(player) = &mut ws.player {
+                    if at.row < pages.y
+                        && let Some(offset) =
+                            video::seek_position(at.column, ws.area.width, player.clip.duration)
+                    {
+                        player.seek(offset);
+                    } else if at.row < pages.bottom() {
+                        player.toggle();
+                    }
+                }
+            }
+            return None;
+        }
         if press {
             ws.dragging = ws.visible()
                 && at.column == pages.right()
@@ -483,6 +533,16 @@ impl App {
         {
             return Body::Status(self.status());
         }
+        if let Some(player) = &self.workspace.player {
+            let hint = if player.failed {
+                "Cannot decode video. Check FFmpeg."
+            } else if self.workspace.back.is_some() {
+                "Space back · Enter keep · P play/pause"
+            } else {
+                "Space play/pause · ← → seek · Silent"
+            };
+            return Body::Status(format!("{}    ·    {hint}", self.file_name));
+        }
         Body::Document {
             file: self.file_name.clone(),
             zoom: self.viewer.zoom_label(),
@@ -516,42 +576,58 @@ impl App {
                 }
             }
             let toolbar = Rect::new(0, offset, ws.area.width, pages.y - offset);
-            let hover = ws
-                .hover
-                .filter(|at| toolbar.contains((at.column, at.row).into()))
-                .map(|at| at.column);
-            add(
-                toolbar,
-                Body::Toolbar(controls::buttons(
-                    ws.area.width,
-                    &self.viewer,
-                    pages.x > 1,
-                    hover,
-                )),
-            );
-            let (top, length) =
-                controls::thumb(&self.viewer, u32::from(pages.height) * cell.height);
-            add(
-                Rect::new(pages.right(), pages.y, 1, pages.height),
-                Body::Track(top, length),
-            );
-            if pages.x > 1 {
-                let slots = self
-                    .previews()
-                    .iter()
-                    .map(|p| Thumbnail {
-                        top: p.area.y - pages.y,
-                        height: p.key.region.height,
-                        bottom: p.slot.bottom() - pages.y,
-                        page: p.key.page + 1,
-                        selected: p.key.page == self.viewer.page(),
-                    })
-                    .collect();
+            if let Some(player) = &ws.player {
                 add(
-                    Rect::new(0, pages.y, pages.x, pages.height),
-                    Body::Side(slots),
+                    toolbar,
+                    Body::Playback {
+                        position: player.position,
+                        duration: player.clip.duration,
+                        paused: player.paused || player.failed,
+                    },
                 );
+            } else {
+                let hover = ws
+                    .hover
+                    .filter(|at| toolbar.contains((at.column, at.row).into()))
+                    .map(|at| at.column);
+                add(
+                    toolbar,
+                    Body::Toolbar(controls::buttons(
+                        ws.area.width,
+                        &self.viewer,
+                        pages.x > 1,
+                        hover,
+                    )),
+                );
+                let (top, length) =
+                    controls::thumb(&self.viewer, u32::from(pages.height) * cell.height);
+                add(
+                    Rect::new(pages.right(), pages.y, 1, pages.height),
+                    Body::Track(top, length),
+                );
+                if pages.x > 1 {
+                    let slots = self
+                        .previews()
+                        .iter()
+                        .map(|p| Thumbnail {
+                            top: p.area.y - pages.y,
+                            height: p.key.region.height,
+                            bottom: p.slot.bottom() - pages.y,
+                            page: p.key.page + 1,
+                            selected: p.key.page == self.viewer.page(),
+                        })
+                        .collect();
+                    add(
+                        Rect::new(0, pages.y, pages.x, pages.height),
+                        Body::Side(slots),
+                    );
+                }
             }
+        }
+        if let Some(player) = &ws.player
+            && let Some(picture) = &player.picture
+        {
+            add(player.clip.fit(pages, cell), Body::Movie(picture.clone()));
         }
         if self.outline.shown() && !self.ui.text {
             add(

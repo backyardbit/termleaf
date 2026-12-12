@@ -347,3 +347,48 @@ fn clicking_a_thumbnail_keeps_the_sidebar_stationary() {
     assert_eq!(app.viewer.page(), 1);
     assert_eq!(app.previews()[0].key.page, 1);
 }
+
+#[test]
+fn video_tabs_play_pause_seek_and_close_back_to_the_document() {
+    use std::process::Command;
+    if Command::new("ffmpeg").arg("-version").output().is_err() {
+        return;
+    }
+    let path = std::env::temp_dir().join(format!("termleaf-tab-{}.mp4", std::process::id()));
+    assert!(
+        Command::new("ffmpeg")
+            .args([
+                "-v",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                "testsrc2=size=160x90:rate=15",
+                "-t",
+                "2",
+                "-c:v",
+                "mpeg4",
+                "-n"
+            ])
+            .arg(&path)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let (mut app, inbox) = app();
+    app.workspace.resize(Rect::new(0, 0, 100, 26));
+    app.open(path.clone(), Mode::Open);
+    finish(&mut app, &inbox);
+    assert!(app.workspace.player.is_some());
+    app.handle(Event::Key(Key::Char(' ')));
+    assert!(app.workspace.player.as_ref().unwrap().paused);
+    app.handle(Event::Mouse(MouseInput::Press(ScreenCell {
+        column: 50,
+        row: 1,
+    })));
+    app.handle(Event::Key(Key::Char('W')));
+    finish(&mut app, &inbox);
+    assert!(app.workspace.player.is_none());
+    assert_eq!(app.viewer.page_count(), 3);
+    std::fs::remove_file(path).unwrap();
+}

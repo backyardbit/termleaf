@@ -27,6 +27,12 @@ pub(super) const CLOSE_COLUMNS: u16 = 3;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum Body {
+    Movie(crate::video::Picture),
+    Playback {
+        position: Duration,
+        duration: Duration,
+        paused: bool,
+    },
     Toolbar(Vec<controls::Button>),
     Tab(String, bool, TabHover),
     Track(u32, u32),
@@ -55,6 +61,9 @@ impl Panel {
         Self { area, body, cell }
     }
     fn bytes(&self) -> usize {
+        if let Body::Movie(picture) = &self.body {
+            return picture.0.as_raw().len();
+        }
         let pixels = u64::from(self.area.area())
             .saturating_mul(u64::from(self.cell.width))
             .saturating_mul(u64::from(self.cell.height));
@@ -78,8 +87,9 @@ pub(super) struct Painted {
 
 fn encode(panel: Panel, image: &RgbaImage, payload: Payload) -> Painted {
     let mut pieces = Vec::new();
-    let cell = panel.cell;
     let area = panel.area;
+    let px = |col: u16| u32::from(col) * image.width() / u32::from(area.width);
+    let py = |row: u16| u32::from(row) * image.height() / u32::from(area.height);
     for top in (0..area.height).step_by(96) {
         for left in (0..area.width).step_by(192) {
             let columns = (area.width - left).min(192);
@@ -91,10 +101,10 @@ fn encode(panel: Panel, image: &RgbaImage, payload: Payload) -> Painted {
             } else {
                 let slice = image::imageops::crop_imm(
                     image,
-                    u32::from(left) * cell.width,
-                    u32::from(top) * cell.height,
-                    u32::from(columns) * cell.width,
-                    u32::from(rows) * cell.height,
+                    px(left),
+                    py(top),
+                    (px(left + columns) - px(left)).max(1),
+                    (py(top + rows) - py(top)).max(1),
                 );
                 kitty::encode(&slice.to_image(), grid, payload)
             };
@@ -111,6 +121,7 @@ pub(super) struct Interface {
     painting: bool,
     pub(super) finished: Vec<Painted>,
     held: Vec<Held>,
+    retired: String,
 }
 
 impl Interface {
@@ -122,12 +133,12 @@ impl Interface {
             painting: false,
             finished: Vec::new(),
             held: Vec::new(),
+            retired: String::new(),
         }
     }
     pub(super) fn bytes(&self) -> usize {
         self.held.iter().map(|h| h.panel.bytes()).sum()
     }
-    #[cfg(test)]
     pub(super) fn busy(&self) -> bool {
         self.painting
     }
@@ -146,6 +157,19 @@ impl Interface {
         });
     }
 
+    fn replace(&mut self, panel: &Panel, outgoing: &mut String) {
+        if matches!(panel.body, Body::Movie(_) | Body::Playback { .. }) {
+            let mut retired = std::mem::take(&mut self.retired);
+            self.retain(&mut retired, |old| !old.matches(panel));
+            self.retired = retired;
+        } else {
+            self.retain(outgoing, |old| !old.matches(panel));
+        }
+    }
+    pub(super) fn retire(&mut self, outgoing: &mut String) {
+        outgoing.push_str(&self.retired);
+        self.retired.clear();
+    }
     fn submit(&mut self, panels: Vec<Panel>, encoders: &Encoders) {
         if self.painting || panels.is_empty() {
             return;
@@ -161,6 +185,10 @@ impl Interface {
                     let ready = panels
                         .into_iter()
                         .filter_map(|panel| {
+                            if let Body::Movie(picture) = &panel.body {
+                                let image = picture.0.clone();
+                                return Some(encode(panel, &image, Payload::Raw));
+                            }
                             let image = paint::render(&panel, &mut fonts, theme)?;
                             Some(encode(panel, &image, payload))
                         })
@@ -202,6 +230,9 @@ fn fit_panels(panels: &mut Vec<Panel>) {
             return false;
         }
         let cap = remaining.min(TILE_BYTE_BUDGET / 8);
+        if matches!(panel.body, Body::Movie(_)) && panel.bytes() > cap {
+            return false;
+        }
         while panel.bytes() > cap {
             let cell = &mut panel.cell;
             if cell.width <= 1 && cell.height <= 1 {
@@ -235,8 +266,7 @@ impl App {
             if !panels.contains(&ready.panel) {
                 continue;
             }
-            self.ui
-                .retain(&mut self.outgoing, |old| !old.matches(&ready.panel));
+            self.ui.replace(&ready.panel, &mut self.outgoing);
             self.evict(ready.panel.bytes());
             let mut pieces = Vec::new();
             for (area, image) in ready.pieces {
@@ -263,6 +293,34 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn video_frames_stay_placed_until_the_replacement_has_drawn() {
+        let (mut app, _) = super::super::tests::headless_app(Pane {
+            columns: 80,
+            rows: 24,
+        });
+        let area = Rect::new(0, 0, 80, 1);
+        let cell = app.viewer.view().layout.cell();
+        let id = ImageId::first();
+        let panel = Panel::new(
+            area,
+            Body::Playback {
+                position: Duration::ZERO,
+                duration: Duration::from_secs(2),
+                paused: false,
+            },
+            cell,
+        );
+        app.ui.held.push(Held {
+            panel: panel.clone(),
+            pieces: vec![(area, id)],
+        });
+        app.ui.replace(&panel, &mut app.outgoing);
+        assert!(!app.outgoing.contains(&kitty::delete(id)));
+        app.retire_replaced_tiles();
+        assert!(app.outgoing.ends_with(&kitty::delete(id)));
+    }
 
     #[test]
     fn a_large_outline_stays_visible_within_the_graphics_budget() {

@@ -55,6 +55,14 @@ termleaf README.md
 
 The file must exist when termleaf starts. If a later build leaves the PDF broken or half-written, termleaf keeps showing the last good page and marks the status bar `✗ unreadable` until the next good build.
 
+### Video playback
+
+Open local MP4, M4V, MOV, WebM, MKV, AVI, MPG or MPEG files with `termleaf movie.mp4` or the file picker. Playback requires Kitty graphics and both `ffmpeg` and `ffprobe` on PATH. Install them with `brew install ffmpeg` on macOS or `sudo apt install ffmpeg` on Debian and Ubuntu. Documents and images work without FFmpeg.
+
+Click the picture or press Space or `p` to pause and resume. Click the timeline to seek, use Left and Right to jump five seconds, or press `0` to rewind. At the end, play starts again. During a quick preview, Space returns to the previous file and `p` controls playback.
+
+Video previews are silent and use up to 640 × 480 pixels at 15 frames per second to limit terminal bandwidth. The decoder streams frames from disk. Codec availability depends on your FFmpeg installation.
+
 ### Documents and previews
 
 Open a PDF, image (including PNG, JPEG and SVG), EPUB, CBZ or XPS file directly. Markdown (`.md`, `.markdown`) renders as a document. Common UTF-8 source and text files such as `.tex`, `.rs`, `.py` and `.txt` display as preformatted text. Markdown shows image descriptions and omits raw HTML. Document stylesheets are disabled, so book layouts can differ from a desktop reader.

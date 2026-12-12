@@ -112,8 +112,17 @@ pub fn run(path: PathBuf, options: Options, mut opened: impl FnMut(&Path)) -> Re
         )
     };
     renderer.load(0);
-    let (pages, outline) = match inbox.recv().context("the render thread stopped")? {
-        Event::Renderer(Response::Loaded { pages, outline, .. }) => (pages, outline),
+    let (pages, outline, video) = match inbox.recv().context("the render thread stopped")? {
+        Event::Renderer(Response::Loaded {
+            pages,
+            outline,
+            video,
+            ..
+        }) => (pages, outline, video),
+        _ if crate::video::recognizes(&path) => bail!(
+            "Cannot read video {}. Check the file and install FFmpeg with ffprobe.",
+            path.display()
+        ),
         _ => bail!("{} is not a readable document", path.display()),
     };
     opened(&path);
@@ -129,6 +138,10 @@ pub fn run(path: PathBuf, options: Options, mut opened: impl FnMut(&Path)) -> Re
     let picker = match graphics::detect(options.graphics) {
         Ok((Protocol::Kitty, picker)) => picker,
         Ok((Protocol::Raster(protocol), picker)) => {
+            if video.is_some() {
+                crate::terminal::restore(terminal);
+                bail!("video playback requires Kitty graphics");
+            }
             drop((renderer, _watcher));
             return raster::run(&path, options, terminal, &picker, protocol);
         }
@@ -172,6 +185,7 @@ pub fn run(path: PathBuf, options: Options, mut opened: impl FnMut(&Path)) -> Re
     spawn_input(events);
 
     let mut workspace = Workspace::new(&path, Some(_watcher));
+    workspace.player = video.map(|clip| crate::video::Player::new(&path, clip));
     workspace.resize(terminal.get_frame().area());
     let pane = pane_of(workspace.pages());
     let editor_path = workspace.editor_path.clone();
@@ -544,6 +558,15 @@ impl App {
                 .as_ref()
                 .filter(|files| files.loading())
                 .map(|_| now + Duration::from_millis(20)),
+            self.workspace
+                .player
+                .as_ref()
+                .filter(|_| {
+                    !self.ui.busy()
+                        && self.workspace.files.is_none()
+                        && self.resize_settles_at.is_none()
+                })
+                .and_then(crate::video::Player::deadline),
             self.reload_at,
             self.resize_settles_at,
             self.zooming_until,
@@ -575,7 +598,8 @@ impl App {
                     return self.apply(command);
                 }
             }
-            Event::Pinch(_) if self.workspace.files.is_some() => {}
+            Event::Pinch(_)
+                if self.workspace.files.is_some() || self.workspace.player.is_some() => {}
             Event::Pinch(input) => {
                 if let Some(command) = self.pinch.feed(input) {
                     return self.apply(command);
@@ -597,6 +621,7 @@ impl App {
             Event::Renderer(response) => self.receive(response),
             Event::Painted(ready) => self.painted(ready),
             Event::Encoded(epoch, encoded) => self.receive_encoded(epoch, encoded),
+            Event::Follow(_) if self.workspace.player.is_some() => {}
             Event::Follow(request) => {
                 self.follow
                     .request(request, &mut self.viewer, &mut self.inverse);
@@ -692,6 +717,16 @@ impl App {
     }
 
     fn prepare_frame(&mut self, now: Instant) {
+        if let Some(player) = &mut self.workspace.player {
+            if !self.ui.busy()
+                && self.ui.finished.is_empty()
+                && self.workspace.files.is_none()
+                && self.resize_settles_at.is_none()
+            {
+                player.tick(now);
+            }
+            return;
+        }
         self.request_tiles_at(now);
         self.stretch_shown_tiles();
     }
@@ -807,7 +842,10 @@ impl App {
                 generation,
                 pages,
                 outline,
+                video,
             } if generation == self.requested_generation => {
+                self.workspace.player =
+                    video.map(|clip| crate::video::Player::new(self.workspace.current(), clip));
                 self.generation = generation;
                 self.document_generation = generation;
                 self.reload_retries = 0;
@@ -903,6 +941,7 @@ impl App {
     }
 
     fn retire_replaced_tiles(&mut self) {
+        self.ui.retire(&mut self.outgoing);
         for tile in self.retiring.drain(..) {
             self.stretch_grids.remove(&tile.id);
             self.outgoing.push_str(&kitty::delete(tile.id));
@@ -1857,6 +1896,7 @@ mod tests {
         let before = app.viewer.view().top;
         app.requested_generation = 7;
         app.handle(Event::Renderer(Response::Loaded {
+            video: None,
             generation: 7,
             pages: crate::pdf::Pdf::from_bytes(&bytes).unwrap().pages(),
             outline: Vec::new(),
@@ -2663,6 +2703,7 @@ mod tests {
         let pages = crate::pdf::Pdf::from_bytes(&bytes).unwrap().pages();
         app.requested_generation = 1;
         app.handle(Event::Renderer(Response::Loaded {
+            video: None,
             generation: 1,
             pages,
             outline: Vec::new(),
